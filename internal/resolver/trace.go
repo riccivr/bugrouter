@@ -82,9 +82,14 @@ func ExtractTargetsFromLog(rawLog string) []TraceCandidate {
 			}
 		}
 
-		// 2. Go module paths
-		if m := goModuleRegex.FindStringSubmatch(trimmed); len(m) > 1 {
-			if addCandidate(m[1], "go_module", trimmed) {
+		// 2. Go module paths (or HTTP repo/tracker URLs printed in error logs)
+		if idx := goModuleRegex.FindStringSubmatchIndex(trimmed); len(idx) >= 4 {
+			match := trimmed[idx[2]:idx[3]]
+			source := "go_module"
+			if idx[2] >= 3 && trimmed[idx[2]-3:idx[2]] == "://" {
+				source = "repo_url"
+			}
+			if addCandidate(match, source, trimmed) {
 				return candidates
 			}
 		}

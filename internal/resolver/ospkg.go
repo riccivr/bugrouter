@@ -931,18 +931,24 @@ func (p *OSPackageProbe) Resolve(ctx context.Context, query string) (*Target, er
 	}
 
 	var meta *osPkgMeta
-	// 1. Try dpkg-query
-	format := "-f=${Package}\n${Version}\n${Bugs}\n${Homepage}\n${Maintainer}\n"
+	// 1. Try dpkg-query (check Status so removed/config-files-only packages are ignored)
+	format := "-f=${Package}\n${Version}\n${Bugs}\n${Homepage}\n${Maintainer}\n${db:Status-Status}\n"
 	dpkgOut, err := p.run(cmdCtx, "dpkg-query", "-W", format, candidatePkg)
 	if err == nil {
 		lines := strings.Split(string(dpkgOut), "\n")
 		if len(lines) >= 5 && strings.TrimSpace(lines[0]) != "" {
-			meta = &osPkgMeta{
-				name:       strings.TrimSpace(lines[0]),
-				version:    strings.TrimSpace(lines[1]),
-				bugs:       strings.TrimSpace(lines[2]),
-				homepage:   strings.TrimSpace(lines[3]),
-				maintainer: strings.TrimSpace(lines[4]),
+			status := ""
+			if len(lines) >= 6 {
+				status = strings.TrimSpace(lines[5])
+			}
+			if status == "" || status == "installed" {
+				meta = &osPkgMeta{
+					name:       strings.TrimSpace(lines[0]),
+					version:    strings.TrimSpace(lines[1]),
+					bugs:       strings.TrimSpace(lines[2]),
+					homepage:   strings.TrimSpace(lines[3]),
+					maintainer: strings.TrimSpace(lines[4]),
+				}
 			}
 		}
 	}
@@ -951,6 +957,10 @@ func (p *OSPackageProbe) Resolve(ctx context.Context, query string) (*Target, er
 	if meta == nil {
 		if aptOut, aptErr := p.run(cmdCtx, "apt-cache", "show", candidatePkg); aptErr == nil {
 			if parsed, parseErr := parseAptCacheShow(string(aptOut)); parseErr == nil {
+				// Avoid claiming the apt archive version when an unmanaged binary is on PATH.
+				if resolvedPath != "" {
+					parsed.version = ""
+				}
 				meta = parsed
 			}
 		}

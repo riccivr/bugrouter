@@ -854,3 +854,43 @@ https://github.com/BurntSushi/ripgrep
 		t.Errorf("RepositoryURL = %q, want https://github.com/helm/helm", targetHelm.RepositoryURL)
 	}
 }
+
+func TestOSPackageProbeIgnoresRemovedDpkgConfigFiles(t *testing.T) {
+	fakeLookPath := func(file string) (string, error) {
+		if file == "yt-dlp" {
+			return "/usr/local/bin/yt-dlp", nil
+		}
+		return "", errors.New("not found")
+	}
+
+	fakeRunner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "dpkg" && len(args) >= 2 && args[0] == "-S" {
+			return nil, errors.New("no path found matching pattern")
+		}
+		if name == "dpkg-query" && len(args) >= 3 && args[2] == "yt-dlp" {
+			out := "yt-dlp\n2026.03.17-1\n\nhttps://github.com/yt-dlp/yt-dlp\nDebian Maintainer\nconfig-files\n"
+			return []byte(out), nil
+		}
+		if name == "apt-cache" && len(args) >= 2 && args[0] == "show" && args[1] == "yt-dlp" {
+			stanza := "Package: yt-dlp\nVersion: 2026.03.17-1\nHomepage: https://github.com/yt-dlp/yt-dlp\n"
+			return []byte(stanza), nil
+		}
+		return nil, errors.New("command failed")
+	}
+
+	probe := &OSPackageProbe{
+		run:      fakeRunner,
+		lookPath: fakeLookPath,
+	}
+
+	target, err := probe.Resolve(context.Background(), "yt-dlp")
+	if err != nil {
+		t.Fatalf("resolve yt-dlp: %v", err)
+	}
+	if target.LocalVersion != "" {
+		t.Errorf("LocalVersion = %q, want empty when dpkg package is config-files and binary is unmanaged", target.LocalVersion)
+	}
+	if target.Tracker.URL != "https://github.com/yt-dlp/yt-dlp/issues" {
+		t.Errorf("Tracker.URL = %q, want https://github.com/yt-dlp/yt-dlp/issues", target.Tracker.URL)
+	}
+}

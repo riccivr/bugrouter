@@ -118,3 +118,17 @@ site-packages/pkg6/init.py
 		t.Errorf("evidence missing redaction marker: %s", candidates[0].Evidence)
 	}
 }
+
+func TestExtractTargetsFromLogURLClassifiedAsRepoURL(t *testing.T) {
+	log := "ERROR: [YandexVideoPreview] Unable to extract data_raw; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q="
+	candidates := ExtractTargetsFromLog(log)
+	if len(candidates) != 1 {
+		t.Fatalf("expected 1 candidate, got %d: %+v", len(candidates), candidates)
+	}
+	if candidates[0].Query != "github.com/yt-dlp/yt-dlp" {
+		t.Errorf("Query = %q, want github.com/yt-dlp/yt-dlp", candidates[0].Query)
+	}
+	if candidates[0].Source != "repo_url" {
+		t.Errorf("Source = %q, want repo_url", candidates[0].Source)
+	}
+}
