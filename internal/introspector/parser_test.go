@@ -381,3 +381,52 @@ Please be polite and file clear bugs.
 		t.Errorf("expected nil policy for clean text, got %+v", p)
 	}
 }
+
+func TestParseGitHubYAMLFormURLAnchorAndBlockScalar(t *testing.T) {
+	yamlData := `
+name: Core bug report
+description: Report a bug # inline yaml comment
+body:
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      description: |
+        Carefully read and work through this checklist:
+        Line two of description
+      options:
+        - label: I agree
+          required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Provide a description
+      description: See [docs](https://github.com/yt-dlp/yt-dlp/blob/master/CONTRIBUTING.md#section-anchor)
+      placeholder: |
+        [debug] Command-line config: ['-vU']
+        label: should-not-overwrite-field-label
+    validations:
+      required: true
+`
+	schema, err := ParseGitHubYAMLForm("bug_report.yml", []byte(yamlData))
+	if err != nil {
+		t.Fatalf("ParseGitHubYAMLForm failed: %v", err)
+	}
+	if schema.Description != "Report a bug" {
+		t.Errorf("Description = %q, want %q", schema.Description, "Report a bug")
+	}
+	if len(schema.Fields) != 2 {
+		t.Fatalf("Fields len = %d, want 2", len(schema.Fields))
+	}
+	wantMultiline := "Carefully read and work through this checklist:\nLine two of description"
+	if schema.Fields[0].Description != wantMultiline {
+		t.Errorf("Fields[0].Description = %q, want %q", schema.Fields[0].Description, wantMultiline)
+	}
+	wantAnchorDesc := "See [docs](https://github.com/yt-dlp/yt-dlp/blob/master/CONTRIBUTING.md#section-anchor)"
+	if schema.Fields[1].Description != wantAnchorDesc {
+		t.Errorf("Fields[1].Description = %q, want %q", schema.Fields[1].Description, wantAnchorDesc)
+	}
+	if schema.Fields[1].Label != "Provide a description" {
+		t.Errorf("Fields[1].Label = %q, want %q (placeholder block leaked)", schema.Fields[1].Label, "Provide a description")
+	}
+}

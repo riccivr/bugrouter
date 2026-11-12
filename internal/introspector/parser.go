@@ -45,10 +45,21 @@ func stripInlineComment(line string) string {
 		} else if r == '"' && !inSingle {
 			inDouble = !inDouble
 		} else if r == '#' && !inSingle && !inDouble {
-			return strings.TrimRight(line[:i], " \t")
+			// YAML only treats '#' as a comment at start-of-line or after whitespace.
+			if i == 0 || line[i-1] == ' ' || line[i-1] == '\t' {
+				return strings.TrimRight(line[:i], " \t")
+			}
 		}
 	}
 	return line
+}
+
+func isYAMLBlockScalar(val string) bool {
+	switch strings.TrimSpace(val) {
+	case "|", "|-", "|+", ">", ">-", ">+":
+		return true
+	}
+	return false
 }
 
 func normalizeHeadingID(text string) string {
@@ -152,8 +163,34 @@ func ParseGitHubYAMLForm(fileName string, data []byte) (*TemplateSchema, error) 
 
 	var currentField *FieldSchema
 	isMarkdown := false
+	blockKey := ""
+	blockBaseIndent := -1
+	var blockLines []string
+
+	flushBlock := func() {
+		if blockKey == "" {
+			return
+		}
+		joined := strings.TrimSpace(strings.Join(blockLines, "\n"))
+		switch blockKey {
+		case "top_description":
+			schema.Description = joined
+		case "field_description":
+			if currentField != nil {
+				currentField.Description = joined
+			}
+		case "field_value":
+			if currentField != nil {
+				currentField.Value = joined
+			}
+		}
+		blockKey = ""
+		blockBaseIndent = -1
+		blockLines = nil
+	}
 
 	flushField := func() {
+		flushBlock()
 		if currentField != nil && !isMarkdown {
 			schema.Fields = append(schema.Fields, *currentField)
 		}
@@ -167,12 +204,29 @@ func ParseGitHubYAMLForm(fileName string, data []byte) (*TemplateSchema, error) 
 		line := strings.TrimRight(rawLine, "\r\n")
 		line = stripInlineComment(line)
 		trimmed := strings.TrimSpace(line)
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+
+		if blockKey != "" {
+			if trimmed == "" {
+				if blockKey != "skip" && len(blockLines) > 0 {
+					blockLines = append(blockLines, "")
+				}
+				continue
+			}
+			if indent > blockBaseIndent {
+				if blockKey != "skip" {
+					blockLines = append(blockLines, trimmed)
+				}
+				continue
+			}
+			flushBlock()
+		}
+
 		if trimmed == "" {
 			continue
 		}
 
 		if inBody {
-			indent := len(line) - len(strings.TrimLeft(line, " "))
 			if indent == 0 && !strings.HasPrefix(trimmed, "-") && !strings.HasPrefix(trimmed, "body:") {
 				flushField()
 				inBody = false
@@ -191,8 +245,15 @@ func ParseGitHubYAMLForm(fileName string, data []byte) (*TemplateSchema, error) 
 				continue
 			}
 			if strings.HasPrefix(trimmed, "description:") {
-				schema.Description = stripQuotes(strings.TrimPrefix(trimmed, "description:"))
+				val := strings.TrimPrefix(trimmed, "description:")
 				inLabels = false
+				if isYAMLBlockScalar(val) {
+					blockKey = "top_description"
+					blockBaseIndent = indent
+					blockLines = nil
+				} else {
+					schema.Description = stripQuotes(val)
+				}
 				continue
 			}
 			if strings.HasPrefix(trimmed, "title:") {
@@ -298,12 +359,36 @@ func ParseGitHubYAMLForm(fileName string, data []byte) (*TemplateSchema, error) 
 			}
 			if strings.HasPrefix(trimmed, "description:") {
 				inOptions = false
-				currentField.Description = stripQuotes(strings.TrimPrefix(trimmed, "description:"))
+				val := strings.TrimPrefix(trimmed, "description:")
+				if isYAMLBlockScalar(val) {
+					blockKey = "field_description"
+					blockBaseIndent = indent
+					blockLines = nil
+				} else {
+					currentField.Description = stripQuotes(val)
+				}
 				continue
 			}
 			if strings.HasPrefix(trimmed, "value:") {
 				inOptions = false
-				currentField.Value = stripQuotes(strings.TrimPrefix(trimmed, "value:"))
+				val := strings.TrimPrefix(trimmed, "value:")
+				if isYAMLBlockScalar(val) {
+					blockKey = "field_value"
+					blockBaseIndent = indent
+					blockLines = nil
+				} else {
+					currentField.Value = stripQuotes(val)
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "placeholder:") {
+				inOptions = false
+				val := strings.TrimPrefix(trimmed, "placeholder:")
+				if isYAMLBlockScalar(val) {
+					blockKey = "skip"
+					blockBaseIndent = indent
+					blockLines = nil
+				}
 				continue
 			}
 		}
