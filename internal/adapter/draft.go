@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/riccivr/bugrouter/internal/dedup"
+	"github.com/riccivr/bugrouter/internal/httpx"
 	"github.com/riccivr/bugrouter/internal/introspector"
 	"github.com/riccivr/bugrouter/internal/resolver"
 	"github.com/riccivr/bugrouter/internal/scrubber"
@@ -35,6 +36,7 @@ type DraftInput struct {
 	Logs              string
 	Severity          string
 	Template          *introspector.TemplateSchema
+	IntrospectError   error `json:"-"`
 	Duplicates        []dedup.ExistingIssue
 	Verification      *verifier.VerificationProof
 	Telemetry         *telemetry.SystemTelemetry
@@ -54,6 +56,7 @@ type StagedDraft struct {
 	DebbugsEmail        string                       `json:"debbugs_email,omitempty"`
 	Template            *introspector.TemplateSchema `json:"template,omitempty"`
 	PotentialDuplicates []dedup.ExistingIssue        `json:"potential_duplicates,omitempty"`
+	Warnings            []string                     `json:"warnings,omitempty"`
 	Quality             QualityReport                `json:"quality"`
 	Verification        *verifier.VerificationProof  `json:"verification,omitempty"`
 	Telemetry           *telemetry.SystemTelemetry   `json:"telemetry,omitempty"`
@@ -87,6 +90,11 @@ func sanitizeMarkdownInline(s string) string {
 }
 
 func mapFieldToValue(f introspector.FieldSchema, scrubbedSummary, scrubbedSteps, scrubbedExpected, scrubbedActual, scrubbedLogs, canonicalName, localVersion, severity string, format introspector.TemplateFormat, telem *telemetry.SystemTelemetry) string {
+	// Never inject prose fields into checkboxes; preserve only explicit defaults.
+	if f.Type == introspector.FieldCheckboxes {
+		return f.Value
+	}
+
 	id := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(f.ID, "-", "_"), " ", "_"))
 	lbl := strings.ToLower(f.Label)
 
@@ -98,6 +106,13 @@ func mapFieldToValue(f introspector.FieldSchema, scrubbedSummary, scrubbedSteps,
 			}
 		}
 		return false
+	}
+
+	if f.Type == introspector.FieldDropdown {
+		if has("severity") {
+			return severity
+		}
+		return f.Value
 	}
 
 	if has("what_happened", "what happened", "summary", "description", "problem") || id == "bug" || strings.Contains(lbl, "describe the bug") {
@@ -399,8 +414,18 @@ func BuildDraft(in DraftInput) (*StagedDraft, error) {
 	}
 
 	status := "pending_review"
+	var warnings []string
 	if isCompanionOnly {
 		status = "companion_only"
+	} else if in.Template == nil && in.IntrospectError != nil {
+		var rlErr *httpx.RateLimitError
+		if errors.As(in.IntrospectError, &rlErr) {
+			// Fail closed on rate limits so upstream AI opt-out policies cannot be bypassed silently.
+			status = "companion_only"
+			warnings = append(warnings, fmt.Sprintf("upstream template/policy introspection was rate-limited (%v); failing closed to companion_only so maintainer AI opt-out policies are not bypassed — set GITHUB_TOKEN or GH_TOKEN and re-run", rlErr))
+		} else if !errors.Is(in.IntrospectError, introspector.ErrNoTemplateFound) {
+			warnings = append(warnings, fmt.Sprintf("upstream template/policy introspection failed (%v); could not verify AI opt-out policy", in.IntrospectError))
+		}
 	}
 
 	draft := &StagedDraft{
@@ -414,6 +439,7 @@ func BuildDraft(in DraftInput) (*StagedDraft, error) {
 		DebbugsEmail:        debbugsEmail,
 		Template:            in.Template,
 		PotentialDuplicates: in.Duplicates,
+		Warnings:            warnings,
 		Quality:             LintDraft(in),
 		Verification:        in.Verification,
 		Telemetry:           in.Telemetry,
@@ -437,6 +463,8 @@ func (d *StagedDraft) Submit(ctx context.Context, submitter ForgeSubmitter) (str
 		reason := "upstream restrictions"
 		if d.Template != nil && d.Template.Policy != nil && d.Template.Policy.OptOutReason != "" {
 			reason = d.Template.Policy.OptOutReason
+		} else if len(d.Warnings) > 0 {
+			reason = d.Warnings[0]
 		}
 		return "", fmt.Errorf("maintainer policy opt-out: upstream repository restricts automated/AI submissions (%s); use draft as a local human companion only", reason)
 	}

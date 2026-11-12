@@ -9,8 +9,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/riccivr/bugrouter/internal/dedup"
+	"github.com/riccivr/bugrouter/internal/httpx"
 	"github.com/riccivr/bugrouter/internal/introspector"
 	"github.com/riccivr/bugrouter/internal/resolver"
 	"github.com/riccivr/bugrouter/internal/telemetry"
@@ -841,5 +843,76 @@ func TestBuildDraftRelatedIssuesMarkdownSanitization(t *testing.T) {
 	wantLine := `- [#101\]\[evil\]\(http://attack.com](https://example.com/issue\(1\)): Title with \[brackets\] and \(parentheses\)newline (open\)- injected)`
 	if !strings.Contains(body, wantLine) {
 		t.Errorf("expected sanitized markdown line %q in body, got:\n%s", wantLine, body)
+	}
+}
+
+func TestBuildDraftDoesNotPopulateCheckboxesWithProse(t *testing.T) {
+	tmpl := &introspector.TemplateSchema{
+		Name:     "Core bug report",
+		FileName: "4_bug_report.yml",
+		Format:   introspector.FormatGitHubForm,
+		Protocol: resolver.ProtocolGitHub,
+		Fields: []introspector.FieldSchema{
+			{
+				ID:       "description",
+				Label:    "Provide a description",
+				Type:     introspector.FieldTextarea,
+				Required: true,
+			},
+			{
+				ID:      "verbose",
+				Label:   "Provide verbose output that clearly demonstrates the problem",
+				Type:    introspector.FieldCheckboxes,
+				Options: []string{"Run with -vU"},
+			},
+		},
+	}
+
+	draft, err := BuildDraft(DraftInput{
+		Target: resolver.Target{
+			CanonicalName: "yt-dlp",
+			Tracker: resolver.TrackerInfo{
+				Protocol: resolver.ProtocolGitHub,
+				URL:      "https://github.com/yt-dlp/yt-dlp/issues",
+			},
+		},
+		Title:    "Extractor fails on redirect",
+		Summary:  "Fails due to SmartCaptcha redirect",
+		Template: tmpl,
+	})
+	if err != nil {
+		t.Fatalf("BuildDraft failed: %v", err)
+	}
+
+	body := string(draft.MarkdownBody)
+	if !strings.Contains(body, "### Provide verbose output that clearly demonstrates the problem\n\n_No response_") {
+		t.Errorf("checkboxes field unexpectedly populated with prose:\n%s", body)
+	}
+	if strings.Contains(draft.SubmissionURL, "verbose=") {
+		t.Errorf("SubmissionURL unexpectedly contains prose for checkboxes field: %s", draft.SubmissionURL)
+	}
+}
+
+func TestBuildDraftFailsClosedOnRateLimitedIntrospection(t *testing.T) {
+	draft, err := BuildDraft(DraftInput{
+		Target: resolver.Target{
+			CanonicalName: "yt-dlp",
+			Tracker: resolver.TrackerInfo{
+				Protocol: resolver.ProtocolGitHub,
+				URL:      "https://github.com/yt-dlp/yt-dlp/issues",
+			},
+		},
+		Title:           "Extractor failure on site",
+		Summary:         "Fails with regex mismatch",
+		IntrospectError: &httpx.RateLimitError{StatusCode: 403, Duration: 10 * time.Minute},
+	})
+	if err != nil {
+		t.Fatalf("BuildDraft failed: %v", err)
+	}
+	if draft.Status != "companion_only" {
+		t.Errorf("Status = %q, want companion_only when introspection is rate-limited", draft.Status)
+	}
+	if len(draft.Warnings) == 0 || !strings.Contains(draft.Warnings[0], "rate-limited") {
+		t.Errorf("expected rate-limit warning, got %v", draft.Warnings)
 	}
 }
