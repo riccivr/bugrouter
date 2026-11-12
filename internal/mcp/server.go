@@ -528,6 +528,10 @@ func (s *Server) toolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "Software package name, binary name, repository URL, or domain",
 					},
+					"template": map[string]any{
+						"type":        "string",
+						"description": "Optional specific template filename or name",
+					},
 				},
 				"required": []string{"query"},
 			},
@@ -906,7 +910,8 @@ func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out 
 
 	case "introspect_template":
 		var args struct {
-			Query string `json:"query"`
+			Query    string `json:"query"`
+			Template string `json:"template"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return toolCallResult{
@@ -929,7 +934,9 @@ func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out 
 			}
 		}
 
-		schema, err := s.introspector.Introspect(ctx, *target)
+		schema, err := s.introspector.IntrospectWithOptions(ctx, *target, introspector.IntrospectOptions{
+			Template: args.Template,
+		})
 		if err != nil {
 			return toolCallResult{
 				Content: []toolContent{{Type: "text", Text: fmt.Sprintf("introspect template for %s: %v", args.Query, err)}},
@@ -961,6 +968,7 @@ func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out 
 			VerifyCmd         string `json:"verify_cmd"`
 			IncludeTelemetry  bool   `json:"include_telemetry"`
 			RelatedDependency string `json:"related_dependency"`
+			Template          string `json:"template"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return toolCallResult{
@@ -1039,8 +1047,17 @@ func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out 
 			}
 		}
 
-		schema, err := s.introspector.Introspect(ctx, *target)
-		if err != nil {
+		schema, introErr := s.introspector.IntrospectWithOptions(ctx, *target, introspector.IntrospectOptions{
+			Template:    args.Template,
+			ContextHint: args.Title + " " + args.Summary + " " + args.Logs,
+		})
+		if introErr != nil {
+			if strings.TrimSpace(args.Template) != "" {
+				return toolCallResult{
+					Content: []toolContent{{Type: "text", Text: fmt.Sprintf("introspect template %q for %s: %v", args.Template, args.Query, introErr)}},
+					IsError: true,
+				}
+			}
 			schema = nil
 		}
 
@@ -1075,6 +1092,7 @@ func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out 
 			StepsToReproduce:  args.StepsToReproduce,
 			Logs:              args.Logs,
 			Template:          schema,
+			IntrospectError:   introErr,
 			Duplicates:        dups,
 			Verification:      proof,
 			Telemetry:         sysTelemetry,

@@ -25,6 +25,7 @@ import (
 // ReportOptions contains configuration flags for the interactive guided bug report wizard.
 type ReportOptions struct {
 	Query            string
+	Template         string
 	Title            string
 	Summary          string
 	StepsToReproduce string
@@ -120,8 +121,14 @@ func runGuidedReport(ctx context.Context, in io.Reader, out io.Writer, httpClien
 	if !opts.NoCache {
 		intro = intro.WithCache(cache.NewStore("", 0))
 	}
-	schema, introErr := intro.Introspect(ctx, *target)
+	schema, introErr := intro.IntrospectWithOptions(ctx, *target, introspector.IntrospectOptions{
+		Template:    opts.Template,
+		ContextHint: opts.Title + " " + opts.Summary + " " + opts.Logs,
+	})
 	if introErr != nil {
+		if !opts.JSON && !errors.Is(introErr, introspector.ErrNoTemplateFound) {
+			fmt.Fprintf(out, "warning: template introspection failed: %v\n", introErr)
+		}
 		schema = nil
 	}
 
@@ -219,6 +226,7 @@ func runGuidedReport(ctx context.Context, in io.Reader, out io.Writer, httpClien
 		ActualBehavior:   opts.ActualBehavior,
 		Logs:             opts.Logs,
 		Template:         schema,
+		IntrospectError:  introErr,
 		Duplicates:       dups,
 		Telemetry:        sysTelemetry,
 	})
@@ -261,6 +269,7 @@ func runDraft(ctx context.Context, httpClient *httpx.Client, in io.Reader, out, 
 	summary := fs.String("summary", "", "summary of the issue")
 	steps := fs.String("steps", "", "steps to reproduce")
 	logs := fs.String("logs", "", "error logs or console output")
+	templateName := fs.String("template", "", "upstream issue template filename or name")
 	bodyFile := fs.String("body-file", "", "path to markdown body file or '-' for stdin")
 	fromParked := fs.String("from-parked", "", "hydrate draft from previously parked bug ID")
 	relatedDep := fs.String("related-dep", "", "secondary/related dependency to query for correlated stack evidence")
@@ -276,6 +285,7 @@ func runDraft(ctx context.Context, httpClient *httpx.Client, in io.Reader, out, 
 		"summary":     true,
 		"steps":       true,
 		"logs":        true,
+		"template":    true,
 		"body-file":   true,
 		"from-parked": true,
 		"related-dep": true,
@@ -384,14 +394,28 @@ func runDraft(ctx context.Context, httpClient *httpx.Client, in io.Reader, out, 
 	if !*noCache {
 		intro = intro.WithCache(cache.NewStore("", 0))
 	}
-	schema, err := intro.Introspect(ctx, *target)
-	if err != nil {
+	schema, introErr := intro.IntrospectWithOptions(ctx, *target, introspector.IntrospectOptions{
+		Template:    *templateName,
+		ContextHint: *title + " " + *summary + " " + *logs,
+	})
+	if introErr != nil {
+		if strings.TrimSpace(*templateName) != "" {
+			fmt.Fprintf(errOut, "error: introspect template: %v\n", introErr)
+			return 1
+		}
+		if !errors.Is(introErr, introspector.ErrNoTemplateFound) {
+			fmt.Fprintf(errOut, "warning: template introspection failed: %v\n", introErr)
+		}
 		schema = nil
 	}
 
 	finder := dedup.NewFinder(httpClient)
-	dups, err := finder.FindDuplicates(ctx, *target, scrubber.Scrub(*title))
-	if err != nil {
+	dups, dupErr := finder.FindDuplicates(ctx, *target, scrubber.Scrub(*title))
+	if dupErr != nil {
+		var rlErr *httpx.RateLimitError
+		if errors.As(dupErr, &rlErr) {
+			fmt.Fprintf(errOut, "warning: duplicate search failed (%v)\n", dupErr)
+		}
 		dups = nil
 	}
 
@@ -436,6 +460,7 @@ func runDraft(ctx context.Context, httpClient *httpx.Client, in io.Reader, out, 
 		StepsToReproduce:  *steps,
 		Logs:              *logs,
 		Template:          schema,
+		IntrospectError:   introErr,
 		Duplicates:        dups,
 		Verification:      proof,
 		Telemetry:         sysTelemetry,
@@ -489,9 +514,26 @@ func runDraft(ctx context.Context, httpClient *httpx.Client, in io.Reader, out, 
 	}
 
 	fmt.Fprintf(out, "Draft ID:       %s\n", draft.ID)
+	fmt.Fprintf(out, "Status:         %s\n", draft.Status)
 	fmt.Fprintf(out, "Staged Path:    %s\n", savedPath)
 	fmt.Fprintf(out, "Target:         %s\n", draft.Target.CanonicalName)
 	fmt.Fprintf(out, "Title:          %s\n", draft.Title)
+	fmt.Fprintf(out, "Quality:        %d/100 (%s, passed=%t)\n", draft.Quality.Score, draft.Quality.Grade, draft.Quality.Passed)
+	if draft.Status == "companion_only" {
+		reason := "upstream AI/LLM opt-out policy"
+		if draft.Template != nil && draft.Template.Policy != nil && draft.Template.Policy.OptOutReason != "" {
+			reason = draft.Template.Policy.OptOutReason
+		} else if len(draft.Warnings) > 0 {
+			reason = draft.Warnings[0]
+		}
+		fmt.Fprintf(out, "Companion Only: automated submission blocked (%s)\n", reason)
+	}
+	if draft.Template != nil && draft.Template.FileName != "" {
+		fmt.Fprintf(out, "Template:       %s\n", draft.Template.FileName)
+	}
+	for _, w := range draft.Warnings {
+		fmt.Fprintf(out, "Warning:        %s\n", w)
+	}
 	if draft.SubmissionURL != "" {
 		fmt.Fprintf(out, "Submission URL: %s\n", draft.SubmissionURL)
 	}
@@ -522,6 +564,7 @@ func runReport(ctx context.Context, httpClient *httpx.Client, in io.Reader, out,
 	expected := fs.String("expected", "", "expected behavior")
 	actual := fs.String("actual", "", "actual behavior")
 	logs := fs.String("logs", "", "error logs or console output")
+	templateName := fs.String("template", "", "upstream issue template filename or name")
 	fs.Bool("with-telemetry", false, "collect hardware/OS telemetry (default enabled)")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable hardware/OS telemetry collection")
 	jsonOut := fs.Bool("json", false, "output structured JSON")
@@ -535,6 +578,7 @@ func runReport(ctx context.Context, httpClient *httpx.Client, in io.Reader, out,
 		"expected": true,
 		"actual":   true,
 		"logs":     true,
+		"template": true,
 		"timeout":  true,
 	})
 
@@ -563,6 +607,7 @@ func runReport(ctx context.Context, httpClient *httpx.Client, in io.Reader, out,
 
 	opts := ReportOptions{
 		Query:            posArgs[0],
+		Template:         *templateName,
 		Title:            *title,
 		Summary:          *summary,
 		StepsToReproduce: *steps,

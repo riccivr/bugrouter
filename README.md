@@ -54,9 +54,17 @@ cd bugrouter
 make build
 # Binary is produced at ./bin/bugrouter
 
+# Install onto PATH (defaults to ~/.local/bin/bugrouter)
+make install
+
+# Or install directly via Go
+go install github.com/riccivr/bugrouter/cmd/bugrouter@latest
+
 # Run full test suite with race detector
 make test
 ```
+
+> **Tip (GitHub Rate Limits):** `bugrouter` reads `BUGROUTER_GITHUB_TOKEN`, `GITHUB_TOKEN`, or `GH_TOKEN`. Exporting `export GH_TOKEN=$(gh auth token)` avoids unauthenticated GitHub API rate limits during `introspect`, `dedup`, and `draft`.
 
 ---
 
@@ -112,6 +120,7 @@ Discovers and displays upstream issue templates, YAML forms, and maintainer empa
 ```bash
 bugrouter introspect https://github.com/expressjs/express
 bugrouter introspect requests --json
+bugrouter introspect yt-dlp --template 1_broken_site.yml
 ```
 
 ### `bugrouter dedup <target> <title>`
@@ -130,6 +139,12 @@ bugrouter draft react-dom \
   --summary "Browser extension injects data attributes before hydration completes" \
   --steps "1. Install extension\n2. Reload page" \
   --related-dep "https://github.com/grammarly/extension"
+
+# Draft targeting a specific upstream template
+bugrouter draft yt-dlp --template 1_broken_site.yml \
+  --title "[Site] Extractor fails" \
+  --summary "Site page returns redirect" \
+  --steps "1. Run yt-dlp -vU <url>"
 
 # Draft from a Markdown body file (or stdin via -) with strict quality enforcement
 cat error.log | bugrouter draft payment-service --body-file - --strict-quality

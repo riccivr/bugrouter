@@ -159,6 +159,9 @@ func main() {
 	case "self-test":
 		cmdSelfTest(subArgs)
 
+	case "help", "--help", "-h":
+		printUsage()
+
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
 		printUsage()
@@ -176,7 +179,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  self-test [--json]          Run offline smoke test verifying resolution and secret scrubbing")
 	fmt.Fprintln(os.Stderr, "  resolve [--json] [--no-cache] [--timeout <dur>] <target>")
 	fmt.Fprintln(os.Stderr, "                              Resolve target query through waterfall architecture")
-	fmt.Fprintln(os.Stderr, "  introspect [--json] [--no-cache] [--timeout <dur>] <target>")
+	fmt.Fprintln(os.Stderr, "  introspect [--template <name>] [--json] [--no-cache] [--timeout <dur>] <target>")
 	fmt.Fprintln(os.Stderr, "                              Discovers and displays upstream issue templates, forms, and policies")
 	fmt.Fprintln(os.Stderr, "  dedup [--json] [--no-cache] [--timeout <dur>] <target> <title>")
 	fmt.Fprintln(os.Stderr, "                              Query upstream tracker for existing duplicate bug reports")
@@ -200,11 +203,12 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  patch rm <id-or-dep>        Remove a dependency patch from the ledger")
 	fmt.Fprintln(os.Stderr, "  patch check [--json] [--summary-md] [--fail-on-revertable] [--timeout <dur>]")
 	fmt.Fprintln(os.Stderr, "                              Check upstream issue status for tracked patches and flag revertable forks")
-	fmt.Fprintln(os.Stderr, "  draft [--title <t>] [--summary <s>] [--steps <st>] [--logs <l>] [--from-parked <id>] [--related-dep <pkg>]")
-	fmt.Fprintln(os.Stderr, "        [--verify-cmd <cmd>] [--with-telemetry] [--body-file <path>] [--strict-quality] [--timeout <dur>] [--json] [--no-cache] [<q>]")
+	fmt.Fprintln(os.Stderr, "  draft [--title <t>] [--summary <s>] [--steps <st>] [--logs <l>] [--template <name>] [--from-parked <id>]")
+	fmt.Fprintln(os.Stderr, "        [--related-dep <pkg>] [--verify-cmd <cmd>] [--with-telemetry] [--body-file <path>] [--strict-quality]")
+	fmt.Fprintln(os.Stderr, "        [--timeout <dur>] [--json] [--no-cache] [<q>]")
 	fmt.Fprintln(os.Stderr, "                              Stage bug report draft and generate submission URLs")
 	fmt.Fprintln(os.Stderr, "  report [--title <t>] [--summary <s>] [--steps <st>] [--expected <ex>] [--actual <ac>] [--logs <l>]")
-	fmt.Fprintln(os.Stderr, "         [--with-telemetry] [--no-telemetry] [--json] [--no-cache] [--timeout <dur>] <q>")
+	fmt.Fprintln(os.Stderr, "         [--template <name>] [--with-telemetry] [--no-telemetry] [--json] [--no-cache] [--timeout <dur>] <q>")
 	fmt.Fprintln(os.Stderr, "                              Interactive guided bug reporting wizard with live anti-slop quality linting")
 	fmt.Fprintln(os.Stderr, "  telemetry [--json] [--timeout <dur>]")
 	fmt.Fprintln(os.Stderr, "                              Inspect local operating system and hardware telemetry")

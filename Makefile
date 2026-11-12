@@ -1,9 +1,18 @@
-.PHONY: all build test fmt hooks release-dry-run clean
+.PHONY: all build install uninstall test fmt hooks release-dry-run clean
+
+BINDIR ?= $(HOME)/.local/bin
 
 all: build
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/bugrouter ./cmd/bugrouter
+
+install: build
+	mkdir -p "$(BINDIR)"
+	install -m 0755 bin/bugrouter "$(BINDIR)/bugrouter"
+
+uninstall:
+	rm -f "$(BINDIR)/bugrouter"
 
 test:
 	go vet ./...

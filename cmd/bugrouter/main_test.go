@@ -1968,3 +1968,89 @@ func TestPatchCheckSummaryMDEscaping(t *testing.T) {
 		t.Errorf("expected escaped backtick in patch check table: %s", summary)
 	}
 }
+
+func TestRunIntrospectTemplateFlagAndDraftRateLimitFailClosed(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tempDir, "data"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tempDir, "cache"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tempDir, "config"))
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/repos/myorg/multi/contents/.github/ISSUE_TEMPLATE"):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `[
+				{"name": "1_broken_site.yml", "download_url": "http://%s/raw/1_broken_site.yml", "type": "file"},
+				{"name": "4_bug_report.yml", "download_url": "http://%s/raw/4_bug_report.yml", "type": "file"}
+			]`, r.Host, r.Host)
+		case r.URL.Path == "/raw/1_broken_site.yml":
+			fmt.Fprint(w, "name: Broken site support\nbody:\n  - type: textarea\n    id: desc\n    attributes:\n      label: Description\n")
+		case r.URL.Path == "/raw/4_bug_report.yml":
+			fmt.Fprint(w, "name: Core bug report\nbody:\n  - type: textarea\n    id: desc\n    attributes:\n      label: Description\n")
+		case strings.Contains(r.URL.Path, "/repos/myorg/rl/contents/.github/ISSUE_TEMPLATE"):
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	servicesPath := filepath.Join(tempDir, "services.json")
+	servicesJSON := fmt.Sprintf(`{
+		"services": [
+			{
+				"name": "multi-app",
+				"repository_url": "%s/myorg/multi",
+				"tracker": {"protocol": "github", "url": "%s/myorg/multi/issues"}
+			},
+			{
+				"name": "rl-app",
+				"repository_url": "%s/myorg/rl",
+				"tracker": {"protocol": "github", "url": "%s/myorg/rl/issues"}
+			}
+		]
+	}`, ts.URL, ts.URL, ts.URL, ts.URL)
+	if err := os.WriteFile(servicesPath, []byte(servicesJSON), 0600); err != nil {
+		t.Fatalf("write services.json: %v", err)
+	}
+	t.Setenv("BUGROUTER_SERVICES_FILE", servicesPath)
+
+	testClient := httpx.NewTestClient(5 * time.Second)
+	var out, errOut bytes.Buffer
+	code := runIntrospect(context.Background(), testClient, &out, &errOut, []string{"--no-cache", "--template", "1_broken_site.yml", "--json", "multi-app"})
+	if code != 0 {
+		t.Fatalf("runIntrospect failed: %s", errOut.String())
+	}
+	var schema introspector.TemplateSchema
+	if err := json.Unmarshal(out.Bytes(), &schema); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	if schema.FileName != "1_broken_site.yml" {
+		t.Errorf("FileName = %q, want 1_broken_site.yml", schema.FileName)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	draftCode := runDraft(context.Background(), testClient, strings.NewReader(""), &out, &errOut, []string{
+		"--no-cache",
+		"--json",
+		"--title", "Extractor fails under rate limit",
+		"--summary", "Reproducing upstream API rate limit behavior",
+		"rl-app",
+	})
+	if draftCode != 0 {
+		t.Fatalf("runDraft failed: %s", errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "warning: template introspection failed") {
+		t.Errorf("expected rate-limit warning on stderr, got: %s", errOut.String())
+	}
+	var draft adapter.StagedDraft
+	if err := json.Unmarshal(out.Bytes(), &draft); err != nil {
+		t.Fatalf("decode draft: %v", err)
+	}
+	if draft.Status != "companion_only" {
+		t.Errorf("draft.Status = %q, want companion_only on rate-limited introspection", draft.Status)
+	}
+}

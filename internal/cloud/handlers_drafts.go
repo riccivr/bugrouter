@@ -53,6 +53,7 @@ type CreateDraftRequest struct {
 	StrictQuality     bool   `json:"strict_quality"`
 	ParkedID          string `json:"parked_id,omitempty"`
 	RelatedDependency string `json:"related_dependency,omitempty"`
+	Template          string `json:"template,omitempty"`
 }
 
 func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request) {
@@ -124,15 +125,27 @@ func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var schema *introspector.TemplateSchema
+	var introErr error
 	if s.introspector != nil && target != nil {
-		if sch, introErr := s.introspector.Introspect(r.Context(), *target); introErr == nil {
+		sch, err := s.introspector.IntrospectWithOptions(r.Context(), *target, introspector.IntrospectOptions{
+			Template:    req.Template,
+			ContextHint: req.Title + " " + req.Summary + " " + req.Logs,
+		})
+		if err == nil {
 			schema = sch
+		} else {
+			introErr = err
+			if strings.TrimSpace(req.Template) != "" {
+				http.Error(w, fmt.Sprintf("introspect template %q: %v", req.Template, err), http.StatusBadRequest)
+				return
+			}
 		}
 	}
 
 	draft, err := adapter.BuildDraft(adapter.DraftInput{
 		Target:            *target,
 		Template:          schema,
+		IntrospectError:   introErr,
 		Title:             req.Title,
 		Summary:           req.Summary,
 		StepsToReproduce:  req.StepsToReproduce,

@@ -31,9 +31,11 @@ func runIntrospect(ctx context.Context, httpClient *httpx.Client, out io.Writer,
 	jsonOut := fs.Bool("json", false, "output structured JSON")
 	noCache := fs.Bool("no-cache", false, "disable disk cache")
 	timeout := fs.Duration("timeout", 15*time.Second, "request and probe timeout duration")
+	templateName := fs.String("template", "", "specific upstream template filename or name")
 
 	flagArgs, posArgs := splitInterleavedFlags(args, map[string]bool{
-		"timeout": true,
+		"timeout":  true,
+		"template": true,
 	})
 
 	if err := fs.Parse(flagArgs); err != nil {
@@ -42,7 +44,7 @@ func runIntrospect(ctx context.Context, httpClient *httpx.Client, out io.Writer,
 
 	if len(posArgs) < 1 {
 		fmt.Fprintln(errOut, "error: introspect requires a target query")
-		fmt.Fprintln(errOut, "Usage: bugrouter introspect [--json] [--no-cache] [--timeout <dur>] <target>")
+		fmt.Fprintln(errOut, "Usage: bugrouter introspect [--template <name>] [--json] [--no-cache] [--timeout <dur>] <target>")
 		return 1
 	}
 
@@ -66,7 +68,9 @@ func runIntrospect(ctx context.Context, httpClient *httpx.Client, out io.Writer,
 	if !*noCache {
 		intro = intro.WithCache(cache.NewStore("", 0))
 	}
-	schema, err := intro.Introspect(ctx, *target)
+	schema, err := intro.IntrospectWithOptions(ctx, *target, introspector.IntrospectOptions{
+		Template: *templateName,
+	})
 	if err != nil {
 		fmt.Fprintf(errOut, "error: introspect template: %v\n", err)
 		return 1
@@ -83,8 +87,14 @@ func runIntrospect(ctx context.Context, httpClient *httpx.Client, out io.Writer,
 	}
 
 	fmt.Fprintf(out, "Template Name:  %s\n", schema.Name)
+	if schema.FileName != "" {
+		fmt.Fprintf(out, "File Name:      %s\n", schema.FileName)
+	}
 	fmt.Fprintf(out, "Format:         %s\n", schema.Format)
 	fmt.Fprintf(out, "Protocol:       %s\n", schema.Protocol)
+	if len(schema.AvailableTemplates) > 1 {
+		fmt.Fprintf(out, "Templates:      %s\n", strings.Join(schema.AvailableTemplates, ", "))
+	}
 	if schema.TitlePrefix != "" {
 		fmt.Fprintf(out, "Title Prefix:   %s\n", schema.TitlePrefix)
 	}

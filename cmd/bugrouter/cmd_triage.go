@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -178,16 +179,22 @@ func runTriage(ctx context.Context, httpClient *httpx.Client, in io.Reader, out 
 	}
 
 	var schema *introspector.TemplateSchema
+	var introErr error
 	var dups []dedup.ExistingIssue
+	var dupErr error
 
 	if resolvedTarget != nil {
 		intro := introspector.New(httpClient)
 		if !*noCache {
 			intro.WithCache(cache.NewStore("", 0))
 		}
-		s, err := intro.Introspect(ctx, *resolvedTarget)
+		s, err := intro.IntrospectWithOptions(ctx, *resolvedTarget, introspector.IntrospectOptions{
+			ContextHint: rawLog + " " + *title,
+		})
 		if err == nil {
 			schema = s
+		} else {
+			introErr = err
 		}
 
 		searchTitle := *title
@@ -199,6 +206,8 @@ func runTriage(ctx context.Context, httpClient *httpx.Client, in io.Reader, out 
 			d, err := finder.FindDuplicates(ctx, *resolvedTarget, scrubber.Scrub(searchTitle))
 			if err == nil {
 				dups = d
+			} else {
+				dupErr = err
 			}
 		}
 	}
@@ -206,6 +215,15 @@ func runTriage(ctx context.Context, httpClient *httpx.Client, in io.Reader, out 
 	var nextActions []string
 	if resolvedTarget != nil {
 		nextActions = append(nextActions, fmt.Sprintf("Run 'bugrouter draft --title <title> --steps <steps> %s' to stage a verified bug ticket", resolvedTarget.CanonicalName))
+		if introErr != nil && !errors.Is(introErr, introspector.ErrNoTemplateFound) {
+			nextActions = append(nextActions, fmt.Sprintf("Warning: template/policy introspection failed (%v); set GITHUB_TOKEN or GH_TOKEN before filing", introErr))
+		}
+		if dupErr != nil {
+			var rlErr *httpx.RateLimitError
+			if errors.As(dupErr, &rlErr) {
+				nextActions = append(nextActions, fmt.Sprintf("Warning: duplicate search failed (%v); set GITHUB_TOKEN or GH_TOKEN", dupErr))
+			}
+		}
 		if len(dups) > 0 {
 			nextActions = append(nextActions, "Review potential upstream duplicates before submitting")
 		}
