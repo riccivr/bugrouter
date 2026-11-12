@@ -40,16 +40,23 @@ type MaintainerPolicy struct {
 	ChecklistRules []string `json:"checklist_rules,omitempty"`
 }
 
+// IntrospectOptions customizes template discovery and selection.
+type IntrospectOptions struct {
+	Template    string // Optional template filename or display name selector
+	ContextHint string // Optional title/summary/log hint to rank candidate templates
+}
+
 // TemplateSchema represents a discovered upstream issue template or tracker schema.
 type TemplateSchema struct {
-	Name        string            `json:"name"`
-	FileName    string            `json:"file_name,omitempty"`
-	Description string            `json:"description,omitempty"`
-	TitlePrefix string            `json:"title_prefix,omitempty"`
-	Format      TemplateFormat    `json:"format"`
-	Protocol    resolver.Protocol `json:"protocol"`
-	Labels      []string          `json:"labels,omitempty"`
-	Fields      []FieldSchema     `json:"fields,omitempty"`
-	RawMarkdown string            `json:"raw_markdown,omitempty"`
-	Policy      *MaintainerPolicy `json:"policy,omitempty"`
+	Name               string            `json:"name"`
+	FileName           string            `json:"file_name,omitempty"`
+	Description        string            `json:"description,omitempty"`
+	TitlePrefix        string            `json:"title_prefix,omitempty"`
+	Format             TemplateFormat    `json:"format"`
+	Protocol           resolver.Protocol `json:"protocol"`
+	Labels             []string          `json:"labels,omitempty"`
+	Fields             []FieldSchema     `json:"fields,omitempty"`
+	RawMarkdown        string            `json:"raw_markdown,omitempty"`
+	Policy             *MaintainerPolicy `json:"policy,omitempty"`
+	AvailableTemplates []string          `json:"available_templates,omitempty"`
 }

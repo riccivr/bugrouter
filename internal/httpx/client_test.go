@@ -332,3 +332,26 @@ func TestSSRFDialerSequentialFallback(t *testing.T) {
 		t.Errorf("dialedAddrs[1] = %q, want 203.0.113.2:80", dialedAddrs[1])
 	}
 }
+
+func TestClientDetects403RateLimit(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", time.Now().Add(5*time.Minute).Unix()))
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+	}))
+	defer ts.Close()
+
+	client := NewTestClient(time.Second)
+	_, err := client.GetBytes(context.Background(), ts.URL, "application/json")
+	var rlErr *RateLimitError
+	if !errors.As(err, &rlErr) {
+		t.Fatalf("expected *RateLimitError on 403 rate limit, got: %v", err)
+	}
+	if rlErr.StatusCode != http.StatusForbidden {
+		t.Errorf("StatusCode = %d, want 403", rlErr.StatusCode)
+	}
+	if rlErr.Duration <= 0 {
+		t.Errorf("expected positive Duration from X-RateLimit-Reset, got %v", rlErr.Duration)
+	}
+}

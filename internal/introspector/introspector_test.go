@@ -514,3 +514,108 @@ func TestIntrospectTokenHostGuards(t *testing.T) {
 		t.Errorf("expected explicit BUGROUTER_GITEA_TOKEN to be sent, got: %q", receivedAuth)
 	}
 }
+
+func TestIntrospectGitHubSkipsConfigYML(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/example-org/my-tool/contents/.github/ISSUE_TEMPLATE":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `[
+				{"name": "config.yml", "download_url": "http://%s/raw/config.yml", "type": "file"},
+				{"name": "1_site_issue.yml", "download_url": "http://%s/raw/1_site_issue.yml", "type": "file"}
+			]`, r.Host, r.Host)
+		case "/raw/1_site_issue.yml":
+			w.Header().Set("Content-Type", "text/plain")
+			fmt.Fprint(w, "name: Broken site\nbody:\n  - type: textarea\n    id: desc\n    attributes:\n      label: Description\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	intro := New(httpx.NewTestClient(time.Second)).WithEndpoints(Endpoints{GitHubAPIBaseURL: ts.URL})
+	schema, err := intro.Introspect(context.Background(), resolver.Target{
+		CanonicalName: "my-tool",
+		Tracker:       resolver.TrackerInfo{Protocol: resolver.ProtocolGitHub, URL: "https://github.com/example-org/my-tool/issues"},
+	})
+	if err != nil {
+		t.Fatalf("Introspect failed: %v", err)
+	}
+	if schema.FileName != "1_site_issue.yml" {
+		t.Errorf("FileName = %q, want 1_site_issue.yml (config.yml should be skipped)", schema.FileName)
+	}
+}
+
+func TestIntrospectGitHubRateLimitAndTemplateSelection(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/rate-limited/tool/contents/.github/ISSUE_TEMPLATE":
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"rate limit exceeded"}`)
+		case "/repos/multi-tpl/tool/contents/.github/ISSUE_TEMPLATE":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `[
+				{"name": "1_broken_site.yml", "download_url": "http://%s/raw/1_broken_site.yml", "type": "file"},
+				{"name": "4_bug_report.yml", "download_url": "http://%s/raw/4_bug_report.yml", "type": "file"}
+			]`, r.Host, r.Host)
+		case "/raw/1_broken_site.yml":
+			fmt.Fprint(w, "name: Broken site support\nbody:\n  - type: textarea\n    id: desc\n    attributes:\n      label: Description\n")
+		case "/raw/4_bug_report.yml":
+			fmt.Fprint(w, "name: Core bug report\nbody:\n  - type: textarea\n    id: desc\n    attributes:\n      label: Description\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	intro := New(httpx.NewTestClient(time.Second)).WithEndpoints(Endpoints{GitHubAPIBaseURL: ts.URL})
+
+	// 1. Rate-limit error propagates instead of turning into ErrNoTemplateFound.
+	_, err := intro.Introspect(context.Background(), resolver.Target{
+		CanonicalName: "rl-tool",
+		Tracker:       resolver.TrackerInfo{Protocol: resolver.ProtocolGitHub, URL: "https://github.com/rate-limited/tool/issues"},
+	})
+	var rlErr *httpx.RateLimitError
+	if !errors.As(err, &rlErr) {
+		t.Fatalf("expected *httpx.RateLimitError, got: %v", err)
+	}
+
+	multiTarget := resolver.Target{
+		CanonicalName: "multi-tool",
+		Tracker:       resolver.TrackerInfo{Protocol: resolver.ProtocolGitHub, URL: "https://github.com/multi-tpl/tool/issues"},
+	}
+
+	// 2. Explicit template selection by stem or filename.
+	schemaExplicit, err := intro.IntrospectWithOptions(context.Background(), multiTarget, IntrospectOptions{
+		Template: "1_broken_site",
+	})
+	if err != nil {
+		t.Fatalf("IntrospectWithOptions explicit failed: %v", err)
+	}
+	if schemaExplicit.FileName != "1_broken_site.yml" {
+		t.Errorf("FileName = %q, want 1_broken_site.yml", schemaExplicit.FileName)
+	}
+	if len(schemaExplicit.AvailableTemplates) != 2 {
+		t.Errorf("AvailableTemplates = %v, want 2 entries", schemaExplicit.AvailableTemplates)
+	}
+
+	// 3. Context hint with URL/extractor selects 1_broken_site.yml over 4_bug_report.yml.
+	schemaHint, err := intro.IntrospectWithOptions(context.Background(), multiTarget, IntrospectOptions{
+		ContextHint: "Extractor fails on https://example.com/video/123",
+	})
+	if err != nil {
+		t.Fatalf("IntrospectWithOptions context hint failed: %v", err)
+	}
+	if schemaHint.FileName != "1_broken_site.yml" {
+		t.Errorf("ContextHint selected %q, want 1_broken_site.yml", schemaHint.FileName)
+	}
+
+	// 4. Unknown template fails cleanly with available templates listed.
+	_, err = intro.IntrospectWithOptions(context.Background(), multiTarget, IntrospectOptions{
+		Template: "nonexistent.yml",
+	})
+	if err == nil || !strings.Contains(err.Error(), "1_broken_site.yml") {
+		t.Errorf("expected error listing available templates, got: %v", err)
+	}
+}

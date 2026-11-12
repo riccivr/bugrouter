@@ -2,6 +2,8 @@ package introspector
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,7 +65,18 @@ func (intro *Introspector) WithEndpoints(ep Endpoints) *Introspector {
 
 // Introspect discovers and parses an upstream issue template for the specified target.
 func (intro *Introspector) Introspect(ctx context.Context, target resolver.Target) (*TemplateSchema, error) {
+	return intro.IntrospectWithOptions(ctx, target, IntrospectOptions{})
+}
+
+// IntrospectWithOptions discovers and parses an upstream issue template matching opts.
+func (intro *Introspector) IntrospectWithOptions(ctx context.Context, target resolver.Target, opts IntrospectOptions) (*TemplateSchema, error) {
 	cacheKey := "template:" + string(target.Tracker.Protocol) + ":" + target.Tracker.URL
+	if tpl := strings.ToLower(strings.TrimSpace(opts.Template)); tpl != "" {
+		cacheKey += ":tpl=" + tpl
+	} else if hint := strings.TrimSpace(opts.ContextHint); hint != "" {
+		sum := sha256.Sum256([]byte(strings.ToLower(hint)))
+		cacheKey += ":hint=" + hex.EncodeToString(sum[:6])
+	}
 	if intro.cache != nil {
 		var cached TemplateSchema
 		hit, err := intro.cache.Get(cacheKey, &cached)
@@ -77,13 +90,13 @@ func (intro *Introspector) Introspect(ctx context.Context, target resolver.Targe
 
 	switch target.Tracker.Protocol {
 	case resolver.ProtocolGitHub:
-		schema, err = intro.introspectGitHub(ctx, target)
+		schema, err = intro.introspectGitHub(ctx, target, opts)
 	case resolver.ProtocolGitLab:
-		schema, err = intro.introspectGitLab(ctx, target)
+		schema, err = intro.introspectGitLab(ctx, target, opts)
 	case resolver.ProtocolBugzilla:
 		schema, err = intro.introspectBugzilla(ctx, target)
 	case resolver.ProtocolGitea, resolver.ProtocolCodeberg:
-		schema, err = intro.introspectGitea(ctx, target)
+		schema, err = intro.introspectGitea(ctx, target, opts)
 	default:
 		return nil, ErrNoTemplateFound
 	}
@@ -102,6 +115,87 @@ func (intro *Introspector) Introspect(ctx context.Context, target resolver.Targe
 	}
 
 	return schema, nil
+}
+
+func isRateLimitErr(err error) bool {
+	var rlErr *httpx.RateLimitError
+	return errors.As(err, &rlErr)
+}
+
+func stripTemplateExt(name string) string {
+	lower := strings.ToLower(name)
+	for _, ext := range []string{".yml", ".yaml", ".md"} {
+		if strings.HasSuffix(lower, ext) {
+			return name[:len(name)-len(ext)]
+		}
+	}
+	return name
+}
+
+func scoreTemplateCandidate(name, contextHint string) int {
+	lower := strings.ToLower(name)
+	score := 0
+	if strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml") {
+		score += 20
+	} else if strings.HasSuffix(lower, ".md") {
+		score += 10
+	}
+
+	hint := strings.ToLower(contextHint)
+	if hint != "" {
+		isSiteContext := strings.Contains(hint, "http://") ||
+			strings.Contains(hint, "https://") ||
+			strings.Contains(hint, "extractor") ||
+			strings.Contains(hint, "webpage") ||
+			strings.Contains(hint, "website")
+		if isSiteContext && (strings.Contains(lower, "site") || strings.Contains(lower, "broken")) {
+			score += 15
+		}
+		if (strings.Contains(hint, "feature request") || strings.Contains(hint, "enhancement")) && strings.Contains(lower, "feature") {
+			score += 15
+		}
+	}
+
+	if strings.Contains(lower, "bug") {
+		score += 5
+	}
+	return score
+}
+
+func selectTemplateIndex(names []string, opts IntrospectOptions) (int, error) {
+	if len(names) == 0 {
+		return -1, ErrNoTemplateFound
+	}
+	wanted := strings.ToLower(strings.TrimSpace(opts.Template))
+	if wanted != "" {
+		for i, n := range names {
+			if strings.ToLower(n) == wanted {
+				return i, nil
+			}
+		}
+		for i, n := range names {
+			if strings.ToLower(stripTemplateExt(n)) == wanted {
+				return i, nil
+			}
+		}
+		for i, n := range names {
+			if strings.Contains(strings.ToLower(n), wanted) {
+				return i, nil
+			}
+		}
+		return -1, fmt.Errorf("template %q not found (available: %s)", opts.Template, strings.Join(names, ", "))
+	}
+
+	bestIdx := 0
+	bestScore := scoreTemplateCandidate(names[0], opts.ContextHint)
+	for i := 1; i < len(names); i++ {
+		s := scoreTemplateCandidate(names[i], opts.ContextHint)
+		if s > bestScore || (s == bestScore && names[i] < names[bestIdx]) {
+			bestScore = s
+			bestIdx = i
+		}
+	}
+	return bestIdx, nil
 }
 
 type ghContentItem struct {
@@ -278,7 +372,7 @@ func resolveGiteaAuth(reqHost string, target resolver.Target) map[string]string 
 	return nil
 }
 
-func (intro *Introspector) introspectGitHub(ctx context.Context, target resolver.Target) (*TemplateSchema, error) {
+func (intro *Introspector) introspectGitHub(ctx context.Context, target resolver.Target, opts IntrospectOptions) (*TemplateSchema, error) {
 	owner, repo, err := extractGitHubOwnerRepo(target)
 	if err != nil {
 		return nil, err
@@ -332,11 +426,18 @@ func (intro *Introspector) introspectGitHub(ctx context.Context, target resolver
 
 	var candidates []ghContentItem
 	data, err := intro.client.GetBytesWithHeaders(ctx, dirURL, "application/json", headers)
-	if err == nil {
+	if err != nil {
+		if isRateLimitErr(err) {
+			return nil, err
+		}
+	} else {
 		var items []ghContentItem
 		if unmarshalErr := json.Unmarshal(data, &items); unmarshalErr == nil {
 			for _, item := range items {
 				lower := strings.ToLower(item.Name)
+				if lower == "config.yml" || lower == "config.yaml" {
+					continue
+				}
 				if strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".md") {
 					candidates = append(candidates, item)
 				}
@@ -347,7 +448,11 @@ func (intro *Introspector) introspectGitHub(ctx context.Context, target resolver
 	if len(candidates) == 0 {
 		fileURL := fmt.Sprintf("%s/repos/%s/%s/contents/.github/ISSUE_TEMPLATE.md", baseURL, owner, repo)
 		fileData, fileErr := intro.client.GetBytesWithHeaders(ctx, fileURL, "application/json", headers)
-		if fileErr == nil {
+		if fileErr != nil {
+			if isRateLimitErr(fileErr) {
+				return nil, fileErr
+			}
+		} else {
 			var singleItem ghContentItem
 			if unmarshalErr := json.Unmarshal(fileData, &singleItem); unmarshalErr == nil {
 				candidates = append(candidates, singleItem)
@@ -366,32 +471,18 @@ func (intro *Introspector) introspectGitHub(ctx context.Context, target resolver
 		return nil, ErrNoTemplateFound
 	}
 
-	extScore := func(name string) int {
-		lower := strings.ToLower(name)
-		if strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml") {
-			return 2
-		}
-		if strings.HasSuffix(lower, ".md") {
-			return 1
-		}
-		return 0
-	}
-
 	sort.Slice(candidates, func(i, j int) bool {
-		si := extScore(candidates[i].Name)
-		sj := extScore(candidates[j].Name)
-		if si != sj {
-			return si > sj
-		}
-		bugI := strings.Contains(strings.ToLower(candidates[i].Name), "bug")
-		bugJ := strings.Contains(strings.ToLower(candidates[j].Name), "bug")
-		if bugI != bugJ {
-			return bugI
-		}
 		return candidates[i].Name < candidates[j].Name
 	})
-
-	best := candidates[0]
+	available := make([]string, len(candidates))
+	for i, c := range candidates {
+		available[i] = c.Name
+	}
+	selectedIdx, selErr := selectTemplateIndex(available, opts)
+	if selErr != nil {
+		return nil, selErr
+	}
+	best := candidates[selectedIdx]
 	var rawData []byte
 	if best.DownloadURL != "" {
 		var dlHeaders map[string]string
@@ -428,8 +519,11 @@ func (intro *Introspector) introspectGitHub(ctx context.Context, target resolver
 		return nil, err
 	}
 
-	if schema != nil && schema.Policy == nil {
-		schema.Policy = fetchContributing()
+	if schema != nil {
+		schema.AvailableTemplates = available
+		if schema.Policy == nil {
+			schema.Policy = fetchContributing()
+		}
 	}
 	return schema, nil
 }
@@ -440,7 +534,7 @@ type gitlabTreeItem struct {
 	Type string `json:"type"`
 }
 
-func (intro *Introspector) introspectGitLab(ctx context.Context, target resolver.Target) (*TemplateSchema, error) {
+func (intro *Introspector) introspectGitLab(ctx context.Context, target resolver.Target, opts IntrospectOptions) (*TemplateSchema, error) {
 	raw := target.RepositoryURL
 	if raw == "" {
 		raw = target.Tracker.URL
@@ -482,6 +576,9 @@ func (intro *Introspector) introspectGitLab(ctx context.Context, target resolver
 
 	data, err := intro.client.GetBytesWithHeaders(ctx, treeURL, "application/json", headers)
 	if err != nil {
+		if isRateLimitErr(err) {
+			return nil, err
+		}
 		return nil, ErrNoTemplateFound
 	}
 
@@ -502,15 +599,17 @@ func (intro *Introspector) introspectGitLab(ctx context.Context, target resolver
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
-		bugI := strings.Contains(strings.ToLower(candidates[i].Name), "bug")
-		bugJ := strings.Contains(strings.ToLower(candidates[j].Name), "bug")
-		if bugI != bugJ {
-			return bugI
-		}
 		return candidates[i].Name < candidates[j].Name
 	})
-
-	selected := candidates[0]
+	available := make([]string, len(candidates))
+	for i, c := range candidates {
+		available[i] = c.Name
+	}
+	selectedIdx, selErr := selectTemplateIndex(available, opts)
+	if selErr != nil {
+		return nil, selErr
+	}
+	selected := candidates[selectedIdx]
 	filePath := selected.Path
 	if filePath == "" {
 		filePath = ".gitlab/issue_templates/" + selected.Name
@@ -523,7 +622,11 @@ func (intro *Introspector) introspectGitLab(ctx context.Context, target resolver
 		return nil, fmt.Errorf("fetch gitlab raw template %s: %w", rawURL, err)
 	}
 
-	return ParseMarkdownTemplate(selected.Name, resolver.ProtocolGitLab, rawData)
+	schema, err := ParseMarkdownTemplate(selected.Name, resolver.ProtocolGitLab, rawData)
+	if err == nil && schema != nil {
+		schema.AvailableTemplates = available
+	}
+	return schema, err
 }
 
 func (intro *Introspector) introspectBugzilla(ctx context.Context, target resolver.Target) (*TemplateSchema, error) {
@@ -554,7 +657,7 @@ func (intro *Introspector) introspectBugzilla(ctx context.Context, target resolv
 	return ParseBugzillaRESTSchema(fieldData)
 }
 
-func (intro *Introspector) introspectGitea(ctx context.Context, target resolver.Target) (*TemplateSchema, error) {
+func (intro *Introspector) introspectGitea(ctx context.Context, target resolver.Target, opts IntrospectOptions) (*TemplateSchema, error) {
 	raw := target.Tracker.URL
 	if raw == "" {
 		raw = target.RepositoryURL
@@ -593,28 +696,26 @@ func (intro *Introspector) introspectGitea(ctx context.Context, target resolver.
 
 	apiURL := fmt.Sprintf("%s/api/v1/repos/%s/%s/issue_templates", baseURL, owner, repo)
 	data, err := intro.client.GetBytesWithHeaders(ctx, apiURL, "application/json", headers)
-	if err == nil {
+	if err != nil {
+		if isRateLimitErr(err) {
+			return nil, err
+		}
+	} else {
 		var templates []struct {
 			Name    string `json:"name"`
 			Title   string `json:"title"`
 			Content string `json:"content"`
 		}
 		if json.Unmarshal(data, &templates) == nil && len(templates) > 0 {
-			var best struct {
-				Name    string `json:"name"`
-				Title   string `json:"title"`
-				Content string `json:"content"`
+			available := make([]string, len(templates))
+			for i, t := range templates {
+				available[i] = t.Name
 			}
-			for _, t := range templates {
-				lower := strings.ToLower(t.Name + " " + t.Title)
-				if strings.Contains(lower, "bug") {
-					best = t
-					break
-				}
+			selectedIdx, selErr := selectTemplateIndex(available, opts)
+			if selErr != nil {
+				return nil, selErr
 			}
-			if best.Name == "" {
-				best = templates[0]
-			}
+			best := templates[selectedIdx]
 			var schema *TemplateSchema
 			var parseErr error
 			lowerName := strings.ToLower(best.Name)
@@ -624,6 +725,7 @@ func (intro *Introspector) introspectGitea(ctx context.Context, target resolver.
 				schema, parseErr = ParseMarkdownTemplate(best.Name, resolver.ProtocolGitea, []byte(best.Content))
 			}
 			if parseErr == nil && schema != nil {
+				schema.AvailableTemplates = available
 				if schema.Policy == nil {
 					schema.Policy = fetchGiteaContributing()
 				}

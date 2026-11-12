@@ -165,6 +165,34 @@ func (c *Client) AllowPrivateHosts(allow bool) {
 	c.allowPrivateHosts = allow
 }
 
+func checkRateLimit(resp *http.Response) error {
+	isRateLimit := resp.StatusCode == http.StatusTooManyRequests ||
+		(resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") != "") ||
+		(resp.StatusCode == http.StatusForbidden && (resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != ""))
+	if !isRateLimit {
+		return nil
+	}
+
+	retryAfter := resp.Header.Get("Retry-After")
+	var dur time.Duration
+	if secs, parseErr := strconv.Atoi(retryAfter); parseErr == nil && secs > 0 {
+		dur = time.Duration(secs) * time.Second
+	} else if t, parseErr := http.ParseTime(retryAfter); parseErr == nil {
+		dur = time.Until(t)
+	} else if resetStr := resp.Header.Get("X-RateLimit-Reset"); resetStr != "" {
+		if resetUnix, parseErr := strconv.ParseInt(resetStr, 10, 64); parseErr == nil {
+			if d := time.Until(time.Unix(resetUnix, 0)).Round(time.Second); d > 0 {
+				dur = d
+			}
+		}
+	}
+	return &RateLimitError{
+		StatusCode: resp.StatusCode,
+		RetryAfter: retryAfter,
+		Duration:   dur,
+	}
+}
+
 // GetBytes executes a GET request against the target URL and returns the response body bytes.
 func (c *Client) GetBytes(ctx context.Context, url string, accept string) ([]byte, error) {
 	return c.GetBytesWithHeaders(ctx, url, accept, nil)
@@ -190,19 +218,8 @@ func (c *Client) GetBytesWithHeaders(ctx context.Context, url string, accept str
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") != "") {
-		retryAfter := resp.Header.Get("Retry-After")
-		var dur time.Duration
-		if secs, parseErr := strconv.Atoi(retryAfter); parseErr == nil && secs > 0 {
-			dur = time.Duration(secs) * time.Second
-		} else if t, parseErr := http.ParseTime(retryAfter); parseErr == nil {
-			dur = time.Until(t)
-		}
-		return nil, &RateLimitError{
-			StatusCode: resp.StatusCode,
-			RetryAfter: retryAfter,
-			Duration:   dur,
-		}
+	if rlErr := checkRateLimit(resp); rlErr != nil {
+		return nil, rlErr
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -253,19 +270,8 @@ func (c *Client) PostBytes(ctx context.Context, url string, contentType string, 
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") != "") {
-		retryAfter := resp.Header.Get("Retry-After")
-		var dur time.Duration
-		if secs, parseErr := strconv.Atoi(retryAfter); parseErr == nil && secs > 0 {
-			dur = time.Duration(secs) * time.Second
-		} else if t, parseErr := http.ParseTime(retryAfter); parseErr == nil {
-			dur = time.Until(t)
-		}
-		return nil, &RateLimitError{
-			StatusCode: resp.StatusCode,
-			RetryAfter: retryAfter,
-			Duration:   dur,
-		}
+	if rlErr := checkRateLimit(resp); rlErr != nil {
+		return nil, rlErr
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
