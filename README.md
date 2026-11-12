@@ -72,6 +72,8 @@ make test
 
 The `bugrouter` CLI provides dedicated commands for every phase of the bug routing lifecycle:
 
+> **Walkthrough:** See [`examples/yt-dlp.md`](examples/yt-dlp.md) for an end-to-end verified execution transcript demonstrating each subcommand against a real-world upstream crash.
+
 ### `bugrouter version`
 Displays the CalVer version, commit, and platform target:
 ```bash
