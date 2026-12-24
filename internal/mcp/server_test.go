@@ -64,7 +64,8 @@ body:
 		GitHubAPIBaseURL: ts.URL,
 	})
 	mockSub := &mockSubmitter{submittedURL: "https://github.com/expressjs/express/issues/999"}
-	server := NewServer(wf, store).WithIntrospector(intro).WithFinder(finder).WithForgeClient(mockSub)
+	bugStore := adapter.NewBugStore(filepath.Join(tempDir, "bugs.json"))
+	server := NewServer(wf, store).WithIntrospector(intro).WithFinder(finder).WithForgeClient(mockSub).WithBugStore(bugStore)
 
 	var in bytes.Buffer
 	var out bytes.Buffer
@@ -86,7 +87,7 @@ body:
 	// 8. tools/call: search_duplicates
 	in.WriteString(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search_duplicates","arguments":{"query":"https://github.com/expressjs/express","title":"Crash on start with memory error"}}}` + "\n")
 	// 9. tools/call: draft_bug_report
-	in.WriteString(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"draft_bug_report","arguments":{"query":"https://github.com/expressjs/express","title":"Crash on start with memory error","summary":"Failed with AKIAIOSFODNN7EXAMPLE","steps_to_reproduce":"Run server","logs":"error stack"}}}` + "\n")
+	in.WriteString(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"draft_bug_report","arguments":{"query":"https://github.com/expressjs/express","title":"Crash on start with memory error","summary":"Failed with AKIAIOSFODNN7EXAMPLE","steps_to_reproduce":"Run server","logs":"error stack","allow_duplicate":true}}}` + "\n")
 	// 10. tools/call: list_staged_drafts
 	in.WriteString(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_staged_drafts","arguments":{}}}` + "\n")
 	// 11. unknown method
@@ -131,8 +132,8 @@ body:
 	}
 	res3 := resp3.Result.(map[string]any)
 	tools := res3["tools"].([]any)
-	if len(tools) != 17 {
-		t.Errorf("expected 17 tools, got %d", len(tools))
+	if len(tools) != 22 {
+		t.Errorf("expected 22 tools, got %d", len(tools))
 	}
 	if len(tools) > 0 && tools[0].(map[string]any)["name"] != "park_bug" {
 		t.Errorf("expected first tool to be park_bug, got %v", tools[0].(map[string]any)["name"])

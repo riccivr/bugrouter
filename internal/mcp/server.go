@@ -66,6 +66,7 @@ type Server struct {
 	draftStore      *adapter.DraftStore
 	parkedStore     *adapter.ParkedStore
 	patchStore      *adapter.PatchStore
+	bugStore        *adapter.BugStore
 	introspector    *introspector.Introspector
 	forgeClient     adapter.ForgeSubmitter
 	dedupFinder     *dedup.Finder
@@ -82,6 +83,7 @@ func NewServer(wf *resolver.Waterfall, store *adapter.DraftStore) *Server {
 		draftStore:      store,
 		parkedStore:     adapter.NewParkedStore(""),
 		patchStore:      adapter.NewPatchStore(""),
+		bugStore:        adapter.NewBugStore(""),
 		introspector:    introspector.New(httpClient),
 		forgeClient:     cloud.NewForgeClient(httpClient),
 		dedupFinder:     dedup.NewFinder(httpClient),
@@ -108,6 +110,12 @@ func (s *Server) WithParkedStore(store *adapter.ParkedStore) *Server {
 // WithPatchStore overrides the default dependency patch store for testing or custom configuration.
 func (s *Server) WithPatchStore(store *adapter.PatchStore) *Server {
 	s.patchStore = store
+	return s
+}
+
+// WithBugStore overrides the default cross-package bug database store.
+func (s *Server) WithBugStore(store *adapter.BugStore) *Server {
+	s.bugStore = store
 	return s
 }
 
@@ -383,7 +391,7 @@ func (s *Server) handleRequest(ctx context.Context, req jsonrpcRequest, out io.W
 }
 
 func (s *Server) toolDefinitions() []map[string]any {
-	return []map[string]any{
+	defs := []map[string]any{
 		{
 			"name":        "park_bug",
 			"description": "PREFERRED DURING CODING: Instantly parks a 3rd-party dependency bug in <5ms with zero network calls and returns a native session-handoff payload so you can alert the user to spawn a separate bug-reporting session without derailing your current task.",
@@ -582,6 +590,10 @@ func (s *Server) toolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "Optional secondary/related dependency to query for correlated stack evidence",
 					},
+					"allow_duplicate": map[string]any{
+						"type":        "boolean",
+						"description": "Create draft even if a matching bug already exists in the bug database or upstream (default: false)",
+					},
 				},
 				"required": []string{},
 			},
@@ -724,6 +736,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 			},
 		},
 	}
+	return append(defs, bugToolDefinitions()...)
 }
 
 func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out io.Writer) toolCallResult {
@@ -733,6 +746,21 @@ func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out 
 
 	case "list_parked_bugs":
 		return s.handleListParkedBugs(ctx, params.Arguments, out)
+
+	case "check_known_bug":
+		return s.handleCheckKnownBug(ctx, params.Arguments)
+
+	case "list_tracked_bugs":
+		return s.handleListTrackedBugs(params.Arguments)
+
+	case "link_tracked_bugs":
+		return s.handleLinkTrackedBugs(params.Arguments)
+
+	case "get_bug_graph":
+		return s.handleGetBugGraph(params.Arguments)
+
+	case "check_tracked_bugs":
+		return s.handleCheckTrackedBugs(ctx, params.Arguments)
 
 	case "record_dependency_patch":
 		var args struct {
@@ -969,6 +997,7 @@ func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out 
 			IncludeTelemetry  bool   `json:"include_telemetry"`
 			RelatedDependency string `json:"related_dependency"`
 			Template          string `json:"template"`
+			AllowDuplicate    bool   `json:"allow_duplicate"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return toolCallResult{
@@ -1065,6 +1094,16 @@ func (s *Server) handleToolCall(ctx context.Context, params toolCallParams, out 
 		if s.dedupFinder != nil {
 			if d, err := s.dedupFinder.FindDuplicates(ctx, *target, scrubber.Scrub(args.Title)); err == nil {
 				dups = d
+			}
+		}
+
+		if s.bugStore != nil {
+			precheck, preErr := s.bugStore.PrecheckAndTrack(*target, args.Title, args.Summary, "", dups, s.patchStore, adapter.PrecheckOptions{})
+			if preErr == nil && precheck != nil && precheck.Action == "blocked_existing" && !args.AllowDuplicate {
+				return mcpJSON(map[string]any{
+					"blocked":  true,
+					"precheck": precheck,
+				})
 			}
 		}
 

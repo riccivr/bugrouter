@@ -40,6 +40,7 @@ type Server struct {
 	servicesMu      sync.Mutex
 	patchStore      *adapter.PatchStore
 	parkedStore     *adapter.ParkedStore
+	bugStore        *adapter.BugStore
 	wg              sync.WaitGroup
 }
 
@@ -59,6 +60,7 @@ func NewServer(addr string, store *adapter.DraftStore, submitter ForgeSubmitter)
 		servicesPath: resolver.ResolveOrgCloudConfigPath(),
 		patchStore:   adapter.NewPatchStore(""),
 		parkedStore:  adapter.NewParkedStore(""),
+		bugStore:     adapter.NewBugStore(""),
 		introspector: introspector.New(hc),
 		httpClient:   hc,
 	}
@@ -100,6 +102,14 @@ func (s *Server) WithPatchStore(store *adapter.PatchStore) *Server {
 func (s *Server) WithParkedStore(store *adapter.ParkedStore) *Server {
 	if store != nil {
 		s.parkedStore = store
+	}
+	return s
+}
+
+// WithBugStore overrides the default cross-package bug database store.
+func (s *Server) WithBugStore(store *adapter.BugStore) *Server {
+	if store != nil {
+		s.bugStore = store
 	}
 	return s
 }
@@ -151,6 +161,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/patches/{id}", s.handleDeletePatch)
 	s.mux.HandleFunc("GET /api/v1/parked", s.handleListParked)
 	s.mux.HandleFunc("DELETE /api/v1/parked/{id}", s.handleDeleteParked)
+	s.mux.HandleFunc("GET /api/v1/bugs", s.handleListBugs)
+	s.mux.HandleFunc("POST /api/v1/bugs", s.handleCreateBug)
+	s.mux.HandleFunc("GET /api/v1/bugs/graph", s.handleBugGraph)
+	s.mux.HandleFunc("POST /api/v1/bugs/check", s.handleCheckBugs)
+	s.mux.HandleFunc("POST /api/v1/bugs/sync-patches", s.handleSyncBugsFromPatches)
+	s.mux.HandleFunc("POST /api/v1/bugs/precheck", s.handlePrecheckBug)
+	s.mux.HandleFunc("GET /api/v1/bugs/{id}", s.handleGetBug)
+	s.mux.HandleFunc("PATCH /api/v1/bugs/{id}", s.handleUpdateBug)
+	s.mux.HandleFunc("DELETE /api/v1/bugs/{id}", s.handleDeleteBug)
+	s.mux.HandleFunc("POST /api/v1/bugs/{id}/links", s.handleLinkBug)
+	s.mux.HandleFunc("DELETE /api/v1/bugs/{id}/links", s.handleUnlinkBug)
 	s.mux.HandleFunc("GET /api/v1/drafts", s.handleListDrafts)
 	s.mux.HandleFunc("POST /api/v1/drafts", s.handleCreateDraft)
 	s.mux.HandleFunc("POST /api/v1/drafts/{id}/approve", s.handleApproveDraft)

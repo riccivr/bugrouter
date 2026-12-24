@@ -22,6 +22,7 @@ type LocalPaths struct {
 	DraftsDir    string `json:"drafts_dir"`
 	ParkedDir    string `json:"parked_dir"`
 	PatchesFile  string `json:"patches_file"`
+	BugsFile     string `json:"bugs_file"`
 	ServicesFile string `json:"services_file"`
 	CacheDir     string `json:"cache_dir"`
 	AuditLog     string `json:"audit_log"`
@@ -43,6 +44,7 @@ func resolveLocalPaths() LocalPaths {
 		DraftsDir:    adapter.NewDraftStore("").Dir(),
 		ParkedDir:    adapter.NewParkedStore("").Dir(),
 		PatchesFile:  adapter.NewPatchStore("").Path(),
+		BugsFile:     adapter.NewBugStore("").Path(),
 		ServicesFile: resolver.ResolveOrgCloudConfigPath(),
 		CacheDir:     defaultCacheDir(),
 		AuditLog:     cloud.NewAuditLogger("").Path(),
@@ -72,6 +74,7 @@ func runPaths(out, errOut io.Writer, args []string) int {
 	fmt.Fprintf(out, "%-15s %s\n", "drafts_dir:", paths.DraftsDir)
 	fmt.Fprintf(out, "%-15s %s\n", "parked_dir:", paths.ParkedDir)
 	fmt.Fprintf(out, "%-15s %s\n", "patches_file:", paths.PatchesFile)
+	fmt.Fprintf(out, "%-15s %s\n", "bugs_file:", paths.BugsFile)
 	fmt.Fprintf(out, "%-15s %s\n", "services_file:", paths.ServicesFile)
 	fmt.Fprintf(out, "%-15s %s\n", "cache_dir:", paths.CacheDir)
 	fmt.Fprintf(out, "%-15s %s\n", "audit_log:", paths.AuditLog)

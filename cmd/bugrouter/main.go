@@ -132,6 +132,9 @@ func main() {
 	case "patch":
 		cmdPatch(subArgs)
 
+	case "bug":
+		cmdBug(subArgs)
+
 	case "draft":
 		cmdDraft(subArgs)
 
@@ -203,9 +206,11 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  patch rm <id-or-dep>        Remove a dependency patch from the ledger")
 	fmt.Fprintln(os.Stderr, "  patch check [--json] [--summary-md] [--fail-on-revertable] [--timeout <dur>]")
 	fmt.Fprintln(os.Stderr, "                              Check upstream issue status for tracked patches and flag revertable forks")
+	fmt.Fprintln(os.Stderr, "  bug <list|add|show|status|link|unlink|graph|sync-patches|check|check-exists|rm> [args...]")
+	fmt.Fprintln(os.Stderr, "                              Cross-package bug database, dependency graph, and pre-creation duplicate gate")
 	fmt.Fprintln(os.Stderr, "  draft [--title <t>] [--summary <s>] [--steps <st>] [--logs <l>] [--template <name>] [--from-parked <id>]")
 	fmt.Fprintln(os.Stderr, "        [--related-dep <pkg>] [--verify-cmd <cmd>] [--with-telemetry] [--body-file <path>] [--strict-quality]")
-	fmt.Fprintln(os.Stderr, "        [--timeout <dur>] [--json] [--no-cache] [<q>]")
+	fmt.Fprintln(os.Stderr, "        [--allow-duplicate] [--timeout <dur>] [--json] [--no-cache] [<q>]")
 	fmt.Fprintln(os.Stderr, "                              Stage bug report draft and generate submission URLs")
 	fmt.Fprintln(os.Stderr, "  report [--title <t>] [--summary <s>] [--steps <st>] [--expected <ex>] [--actual <ac>] [--logs <l>]")
 	fmt.Fprintln(os.Stderr, "         [--template <name>] [--with-telemetry] [--no-telemetry] [--json] [--no-cache] [--timeout <dur>] <q>")

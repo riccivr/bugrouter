@@ -35,6 +35,7 @@ type ReportOptions struct {
 	NoTelemetry      bool
 	JSON             bool
 	NoCache          bool
+	AllowDuplicate   bool
 	Timeout          time.Duration
 }
 
@@ -210,6 +211,19 @@ func runGuidedReport(ctx context.Context, in io.Reader, out io.Writer, httpClien
 	if d, dupErr := finder.FindDuplicates(ctx, *target, scrubber.Scrub(opts.Title)); dupErr == nil {
 		dups = d
 	}
+	bugStore := adapter.NewBugStore("")
+	patchStore := adapter.NewPatchStore("")
+	precheck, preErr := bugStore.PrecheckAndTrack(*target, opts.Title, opts.Summary, "", dups, patchStore, adapter.PrecheckOptions{})
+	if preErr != nil && !opts.JSON {
+		fmt.Fprintf(out, "warning: bug db precheck failed: %v\n", preErr)
+	}
+	if precheck != nil && precheck.Action == "blocked_existing" && !opts.AllowDuplicate {
+		if !opts.JSON {
+			printPrecheckSummary(out, precheck)
+			fmt.Fprintln(out, "\nAborted draft creation because a matching bug is already tracked. Re-run with --allow-duplicate to draft anyway.")
+		}
+		return nil, "", fmt.Errorf("bug already exists: %s", precheck.Reason)
+	}
 	if !opts.JSON && len(dups) > 0 {
 		fmt.Fprintf(out, "\nPotential Upstream Duplicates (%d found):\n", len(dups))
 		for _, d := range dups {
@@ -275,6 +289,7 @@ func runDraft(ctx context.Context, httpClient *httpx.Client, in io.Reader, out, 
 	relatedDep := fs.String("related-dep", "", "secondary/related dependency to query for correlated stack evidence")
 	timeout := fs.Duration("timeout", 15*time.Second, "request and probe timeout duration")
 	strictQuality := fs.Bool("strict-quality", false, "reject draft if quality checks fail")
+	allowDuplicate := fs.Bool("allow-duplicate", false, "create draft even if a matching bug already exists in bug DB or upstream")
 	verifyCmd := fs.String("verify-cmd", "", "run bounded command to verify reproduction and attach proof")
 	withTelemetry := fs.Bool("with-telemetry", false, "collect and attach local hardware/OS telemetry")
 	jsonOut := fs.Bool("json", false, "output structured JSON")
@@ -417,6 +432,30 @@ func runDraft(ctx context.Context, httpClient *httpx.Client, in io.Reader, out, 
 			fmt.Fprintf(errOut, "warning: duplicate search failed (%v)\n", dupErr)
 		}
 		dups = nil
+	}
+
+	bugStore := adapter.NewBugStore("")
+	patchStore := adapter.NewPatchStore("")
+	precheck, preErr := bugStore.PrecheckAndTrack(*target, *title, *summary, "", dups, patchStore, adapter.PrecheckOptions{})
+	if preErr != nil {
+		fmt.Fprintf(errOut, "warning: bug db precheck failed: %v\n", preErr)
+	}
+	if precheck != nil && precheck.Action == "blocked_existing" && !*allowDuplicate {
+		if *jsonOut {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(map[string]any{
+				"blocked":  true,
+				"precheck": precheck,
+			}); err != nil {
+				fmt.Fprintf(errOut, "error: encode json: %v\n", err)
+				return 1
+			}
+			return 2
+		}
+		printPrecheckSummary(out, precheck)
+		fmt.Fprintln(out, "\nDraft creation blocked because this bug is already tracked. Re-run with --allow-duplicate to override.")
+		return 2
 	}
 
 	var proof *verifier.VerificationProof
@@ -569,6 +608,7 @@ func runReport(ctx context.Context, httpClient *httpx.Client, in io.Reader, out,
 	noTelemetry := fs.Bool("no-telemetry", false, "disable hardware/OS telemetry collection")
 	jsonOut := fs.Bool("json", false, "output structured JSON")
 	noCache := fs.Bool("no-cache", false, "disable disk cache")
+	allowDuplicate := fs.Bool("allow-duplicate", false, "create draft even if a matching bug already exists in bug DB or upstream")
 	timeout := fs.Duration("timeout", 20*time.Second, "request and probe timeout duration")
 
 	flagArgs, posArgs := splitInterleavedFlags(args, map[string]bool{
@@ -617,6 +657,7 @@ func runReport(ctx context.Context, httpClient *httpx.Client, in io.Reader, out,
 		NoTelemetry:      *noTelemetry,
 		JSON:             *jsonOut,
 		NoCache:          *noCache,
+		AllowDuplicate:   *allowDuplicate,
 		Timeout:          *timeout,
 	}
 

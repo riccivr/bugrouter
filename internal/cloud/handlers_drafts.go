@@ -54,6 +54,7 @@ type CreateDraftRequest struct {
 	ParkedID          string `json:"parked_id,omitempty"`
 	RelatedDependency string `json:"related_dependency,omitempty"`
 	Template          string `json:"template,omitempty"`
+	AllowDuplicate    bool   `json:"allow_duplicate,omitempty"`
 }
 
 func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +110,27 @@ func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request) {
 	if s.dedupFinder != nil && target != nil {
 		if d, dupErr := s.dedupFinder.FindDuplicates(r.Context(), *target, scrubber.Scrub(req.Title)); dupErr == nil {
 			dups = d
+		}
+	}
+
+	if s.bugStore != nil && target != nil {
+		precheck, preErr := s.bugStore.PrecheckAndTrack(*target, req.Title, req.Summary, "", dups, s.patchStore, adapter.PrecheckOptions{})
+		if preErr == nil && precheck != nil && precheck.Action == "blocked_existing" && !req.AllowDuplicate {
+			s.recordAuditAndNotify(r.Context(), AuditEvent{
+				Timestamp: time.Now().UTC(),
+				Action:    "bug.duplicate_blocked",
+				Target:    target.CanonicalName,
+				RemoteIP:  extractRemoteIP(r),
+			})
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			if encErr := json.NewEncoder(w).Encode(map[string]any{
+				"error":    "bug already exists and is tracked",
+				"precheck": precheck,
+			}); encErr != nil {
+				http.Error(w, encErr.Error(), http.StatusInternalServerError)
+			}
+			return
 		}
 	}
 
