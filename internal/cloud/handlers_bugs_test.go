@@ -89,3 +89,52 @@ func TestCloudBugsAPIAndDraftPrecheckGate(t *testing.T) {
 		t.Fatalf("expected 2 nodes / 1 edge, got %d / %d", len(g.Nodes), len(g.Edges))
 	}
 }
+
+func TestBugGraphLayoutSVGAndPublicAssets(t *testing.T) {
+	dir := t.TempDir()
+	bugStore := adapter.NewBugStore(filepath.Join(dir, "bugs.json"))
+	srv := NewServer(":0", adapter.NewDraftStore(filepath.Join(dir, "drafts")), nil).
+		WithBugStore(bugStore).
+		WithAuthToken("secret-token")
+	h := srv.Handler()
+
+	if _, _, err := bugStore.Add(adapter.AddBugInput{Package: "openssl", Title: "timeout", Origin: adapter.OriginUpstream, Status: "open"}); err != nil {
+		t.Fatalf("add bug: %v", err)
+	}
+
+	// Static UI assets stay public so login screen and Bug Graph load when auth is enabled.
+	for _, asset := range []string{"/assets/styles.css", "/assets/app.js", "/assets/graph.js"} {
+		req := httptest.NewRequest(http.MethodGet, asset, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", asset, rec.Code)
+		}
+	}
+
+	reqLayout := httptest.NewRequest(http.MethodGet, "/api/v1/bugs/graph?format=layout", nil)
+	reqLayout.Header.Set("Authorization", "Bearer secret-token")
+	recLayout := httptest.NewRecorder()
+	h.ServeHTTP(recLayout, reqLayout)
+	if recLayout.Code != http.StatusOK {
+		t.Fatalf("GET layout = %d: %s", recLayout.Code, recLayout.Body.String())
+	}
+	var layout adapter.BugLayout
+	if err := json.Unmarshal(recLayout.Body.Bytes(), &layout); err != nil {
+		t.Fatalf("unmarshal layout: %v", err)
+	}
+	if len(layout.Nodes) != 1 || layout.Width <= 0 {
+		t.Fatalf("unexpected layout: %+v", layout)
+	}
+
+	reqSVG := httptest.NewRequest(http.MethodGet, "/api/v1/bugs/graph?format=svg", nil)
+	reqSVG.Header.Set("Authorization", "Bearer secret-token")
+	recSVG := httptest.NewRecorder()
+	h.ServeHTTP(recSVG, reqSVG)
+	if recSVG.Code != http.StatusOK || !strings.Contains(recSVG.Header().Get("Content-Type"), "image/svg+xml") {
+		t.Fatalf("GET svg = %d (%s)", recSVG.Code, recSVG.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(recSVG.Body.String(), "<svg") {
+		t.Errorf("expected <svg> output")
+	}
+}

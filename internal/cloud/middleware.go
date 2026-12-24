@@ -13,7 +13,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 1. Bearer Token Auth (when s.authToken != "")
 		if s.authToken != "" {
-			isPublic := r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/api/v1/health")
+			isPublic := r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/api/v1/health" || strings.HasPrefix(r.URL.Path, "/assets/"))
 			if !isPublic {
 				authHeader := r.Header.Get("Authorization")
 				if !strings.HasPrefix(authHeader, "Bearer ") {
@@ -39,7 +39,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		}
 
 		// 2. CSRF / Cross-Origin Mutation Guard on mutating /api/v1/... routes
-		if (r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut) && strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		if (r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut || r.Method == http.MethodPatch) && strings.HasPrefix(r.URL.Path, "/api/v1/") {
 			if origin := r.Header.Get("Origin"); origin != "" {
 				u, err := url.Parse(origin)
 				if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {

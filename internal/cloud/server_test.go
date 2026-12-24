@@ -257,9 +257,12 @@ func TestServerIndexHTML(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read body: %v", err)
 	}
-	html := string(data)
+	if len(data) == 0 {
+		t.Fatalf("empty index HTML")
+	}
+	html := fetchCombinedUI(t, ts.URL)
 	if !strings.Contains(html, "bugrouter") || !strings.Contains(html, "Cloud Control Plane") {
-		t.Errorf("index HTML missing expected title markers: %s", html)
+		t.Errorf("index HTML missing expected title markers: %s", string(data))
 	}
 	if !strings.Contains(html, "audit-container") || !strings.Contains(html, "/api/v1/audit") {
 		t.Errorf("index HTML missing audit table container or audit fetch endpoint")
@@ -301,7 +304,10 @@ func TestServerIndexHTMLDOMXSSGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read body: %v", err)
 	}
-	html := string(data)
+	if len(data) == 0 {
+		t.Fatalf("empty index HTML")
+	}
+	html := fetchCombinedUI(t, ts.URL)
 	if !strings.Contains(html, "startsWith('https://')") || !strings.Contains(html, "escapeHTML(u)") {
 		t.Errorf("index HTML missing URL scheme validation or escaping guards")
 	}
@@ -322,7 +328,10 @@ func TestServerIndexHTMLPotentialDuplicates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read body: %v", err)
 	}
-	html := string(data)
+	if len(data) == 0 {
+		t.Fatalf("empty index HTML")
+	}
+	html := fetchCombinedUI(t, ts.URL)
 	if !strings.Contains(html, "potential_duplicates") || !strings.Contains(html, "Potential Upstream Duplicates") {
 		t.Errorf("index HTML missing duplicate rendering logic")
 	}
@@ -855,7 +864,10 @@ func TestServerStackEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read html: %v", err)
 	}
-	htmlStr := string(htmlData)
+	if len(htmlData) == 0 {
+		t.Fatalf("empty index HTML")
+	}
+	htmlStr := fetchCombinedUI(t, ts.URL)
 	if !strings.Contains(htmlStr, "Connected Tech Stack &amp; Downstream Radar") {
 		t.Errorf("expected stack radar header in indexHTML")
 	}
@@ -1001,7 +1013,10 @@ func TestServerCreateDraftEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read html: %v", err)
 	}
-	htmlStr := string(htmlData)
+	if len(htmlData) == 0 {
+		t.Fatalf("empty index HTML")
+	}
+	htmlStr := fetchCombinedUI(t, ts.URL)
 	if !strings.Contains(htmlStr, "New Guided Report") {
 		t.Errorf("expected 'New Guided Report' button in indexHTML")
 	}
@@ -1269,7 +1284,10 @@ func TestServerServicesCatalogEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read html: %v", err)
 	}
-	htmlStr := string(htmlBytes)
+	if len(htmlBytes) == 0 {
+		t.Fatalf("empty index HTML")
+	}
+	htmlStr := fetchCombinedUI(t, ts.URL)
 	if !strings.Contains(htmlStr, "Connected Dependencies &amp; Downstream Services") {
 		t.Errorf("expected Connected Dependencies header in indexHTML")
 	}
@@ -1470,7 +1488,10 @@ func TestServerPatchEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read html: %v", err)
 	}
-	htmlStr := string(htmlBytes)
+	if len(htmlBytes) == 0 {
+		t.Fatalf("empty index HTML")
+	}
+	htmlStr := fetchCombinedUI(t, ts.URL)
 	if !strings.Contains(htmlStr, "Active Dependency Patches (Temporary Forks)") {
 		t.Errorf("expected Active Dependency Patches header in indexHTML")
 	}
@@ -1818,7 +1839,10 @@ func TestServerIndexParkedCard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read index HTML: %v", err)
 	}
-	body := string(bodyBytes)
+	if len(bodyBytes) == 0 {
+		t.Fatalf("empty index HTML")
+	}
+	body := fetchCombinedUI(t, ts.URL)
 
 	// Verify Parked Bug Breadcrumbs panel
 	if !strings.Contains(body, "parked-container") {
@@ -2466,4 +2490,27 @@ func TestWebhookDecoupledFromRequestContext(t *testing.T) {
 	default:
 		t.Fatal("webhook was not received after Server.Shutdown completed")
 	}
+}
+
+func fetchCombinedUI(t *testing.T, baseURL string) string {
+	t.Helper()
+	paths := []string{"/", "/assets/styles.css", "/assets/app.js", "/assets/graph.js"}
+	var sb strings.Builder
+	for _, p := range paths {
+		resp, err := http.Get(baseURL + p)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", p, err)
+		}
+		data, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			t.Fatalf("read %s: %v", p, readErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", p, resp.StatusCode)
+		}
+		sb.Write(data)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
 }

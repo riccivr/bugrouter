@@ -178,6 +178,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/drafts/{id}/discard", s.handleDiscardDraft)
 	s.mux.HandleFunc("GET /api/v1/audit", s.handleAuditLog)
 	s.mux.HandleFunc("GET /api/v1/stack", s.handleStack)
+	s.mux.HandleFunc("GET /assets/{path...}", s.handleAssets)
 	s.mux.HandleFunc("GET /", s.handleIndex)
 }
 

@@ -244,9 +244,22 @@ func (s *Server) handleBugGraph(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	if strings.EqualFold(r.URL.Query().Get("format"), "mermaid") {
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format"))) {
+	case "mermaid":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		if _, err := w.Write([]byte(adapter.FormatGraphMermaid(g))); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	case "svg":
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		if _, err := w.Write([]byte(adapter.FormatGraphSVG(adapter.LayoutGraph(g)))); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	case "layout":
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(adapter.LayoutGraph(g)); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 		return

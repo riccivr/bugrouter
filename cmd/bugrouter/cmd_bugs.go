@@ -244,7 +244,9 @@ func runBug(ctx context.Context, httpClient *httpx.Client, out, errOut io.Writer
 	case "graph":
 		fs := flag.NewFlagSet("bug graph", flag.ContinueOnError)
 		fs.SetOutput(errOut)
-		format := fs.String("format", "text", "output format: text, mermaid, json")
+		format := fs.String("format", "tree", "output format: tree, flat, text, svg, mermaid, json")
+		asciiOnly := fs.Bool("ascii", false, "use ASCII connectors instead of Unicode box-drawing")
+		noColor := fs.Bool("no-color", false, "disable ANSI colors in tree output")
 		flagArgs, posArgs := splitInterleavedFlags(subArgs, map[string]bool{"format": true})
 		if err := fs.Parse(flagArgs); err != nil {
 			return 1
@@ -262,14 +264,26 @@ func runBug(ctx context.Context, httpClient *httpx.Client, out, errOut io.Writer
 		switch strings.ToLower(*format) {
 		case "json":
 			return encodeJSON(out, errOut, g)
+		case "layout":
+			return encodeJSON(out, errOut, adapter.LayoutGraph(g))
+		case "svg":
+			fmt.Fprint(out, adapter.FormatGraphSVG(adapter.LayoutGraph(g)))
+			return 0
 		case "mermaid":
 			fmt.Fprint(out, adapter.FormatGraphMermaid(g))
 			return 0
-		case "text":
+		case "flat", "text":
 			fmt.Fprint(out, adapter.FormatGraphText(g))
 			return 0
+		case "tree":
+			useColor := !*noColor && os.Getenv("NO_COLOR") == "" && isTerminalWriter(out)
+			fmt.Fprint(out, adapter.FormatGraphTree(g, adapter.TreeOptions{
+				Color: useColor,
+				ASCII: *asciiOnly,
+			}))
+			return 0
 		default:
-			fmt.Fprintf(errOut, "error: unknown format %q (expected text, mermaid, json)\n", *format)
+			fmt.Fprintf(errOut, "error: unknown format %q (expected tree, flat, svg, mermaid, layout, json)\n", *format)
 			return 1
 		}
 
@@ -421,6 +435,18 @@ func runBug(ctx context.Context, httpClient *httpx.Client, out, errOut io.Writer
 		fmt.Fprintln(errOut, "Usage: bugrouter bug <list|add|show|status|link|unlink|graph|sync-patches|check|check-exists|rm> [args...]")
 		return 1
 	}
+}
+
+func isTerminalWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
 func encodeJSON(out, errOut io.Writer, v any) int {

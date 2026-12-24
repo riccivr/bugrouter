@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bugrouter — Cloud Control Plane</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <header>
+    <h1>bugrouter <span>Cloud Control Plane</span> <span class="badge">CalVer 2026.12.0</span></h1>
+    <div style="display: flex; gap: 8px; align-items: center;">
+      <input type="password" id="auth-token" placeholder="Auth Token" style="padding: 6px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 0.85rem;" onchange="saveToken(this.value)">
+      <button class="btn btn-approve" onclick="openComposerModal()">New Guided Report</button>
+      <button class="btn btn-inspect" onclick="refreshQueue()">Refresh Queue</button>
+    </div>
+  </header>
+  <nav class="nav-tabs" aria-label="Workspace views">
+    <button id="nav-tab-control" class="nav-tab active" onclick="switchTab('control')">Control Plane</button>
+    <button id="nav-tab-graph" class="nav-tab" onclick="switchTab('graph')">Bug Graph</button>
+  </nav>
+  <div id="tab-control-plane">
+  <main>
+    <!-- Active Dependency Patches (Temporary Forks) Banner -->
+    <div id="patches-container" style="display: none; margin-bottom: 24px;">
+      <div class="card" style="border-left: 4px solid #f59e0b; background: rgba(245, 158, 11, 0.06); padding: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 1.1rem;">⚠️</span>
+            <h3 style="margin: 0; color: #f59e0b; font-size: 1rem;">Active Dependency Patches (Temporary Forks)</h3>
+            <span id="patches-badge" style="background: #f59e0b; color: #000; font-weight: bold; font-size: 0.75rem; padding: 2px 8px; border-radius: 12px;">0 Active</span>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-inspect" style="font-size: 0.8rem; padding: 4px 10px;" onclick="scanWorkspacePatches()">Scan Workspace Manifests</button>
+            <button class="btn btn-inspect" style="font-size: 0.8rem; padding: 4px 10px;" onclick="checkPatchesStatus()">Check Upstream Status</button>
+            <button class="btn btn-inspect" style="font-size: 0.8rem; padding: 4px 10px;" onclick="openAddPatchModal()">+ Track Local Patch</button>
+          </div>
+        </div>
+        <p style="margin: 0 0 12px 0; color: var(--muted); font-size: 0.85rem;">
+          These 3rd-party dependencies are currently running on local forks or vendor patches. Keep them close to your eyes so temporary workarounds do not become permanent tech debt.
+        </p>
+        <div id="patches-table-wrapper" style="overflow-x: auto;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
+            <thead>
+              <tr style="text-align: left; border-bottom: 1px solid rgba(245, 158, 11, 0.2);">
+                <th style="padding: 6px 8px;">Dependency</th>
+                <th style="padding: 6px 8px;">Ecosystem</th>
+                <th style="padding: 6px 8px;">Patch Target (Fork / Branch / File)</th>
+                <th style="padding: 6px 8px;">Upstream Issue</th>
+                <th style="padding: 6px 8px;">Reason</th>
+                <th style="padding: 6px 8px; text-align: right;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="patches-tbody">
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+      <div>
+        <h2 style="margin: 0;">Connected Dependencies &amp; Downstream Services</h2>
+        <p style="margin: 4px 0 0 0; color: var(--muted); font-size: 0.85rem;">WorkOS-style plug-and-play catalog. Configure downstream dependencies so agents instantly resolve trackers and park bugs without context hijacking.</p>
+      </div>
+      <button class="btn btn-inspect" onclick="openAddServiceModal()">+ Add Custom Service</button>
+    </div>
+    <div class="card" style="padding: 16px; margin-bottom: 24px;">
+      <div id="services-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px;">
+        <div style="color: var(--muted); font-size: 0.85rem;">Loading connected services...</div>
+      </div>
+    </div>
+
+    <!-- Parked Bug Breadcrumbs (<5ms Handoff Queue) -->
+    <div id="parked-container" style="display: none; margin-bottom: 24px;">
+      <div class="card" style="border-left: 4px solid var(--accent); background: rgba(88, 166, 255, 0.05); padding: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 1.1rem;">📍</span>
+            <h3 style="margin: 0; color: var(--accent); font-size: 1rem;">Parked Bug Breadcrumbs (&lt;5ms Handoff Queue)</h3>
+            <span id="parked-badge" class="badge">0 Parked</span>
+          </div>
+        </div>
+        <p style="margin: 0 0 12px 0; color: var(--muted); font-size: 0.85rem;">
+          These 3rd-party anomalies were parked during active coding sessions so developers and agents remained in flow. Stage full upstream bug tickets when ready, or dismiss if resolved.
+        </p>
+        <div id="parked-table-wrapper" style="overflow-x: auto;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
+            <thead>
+              <tr style="text-align: left; border-bottom: 1px solid rgba(88, 166, 255, 0.2);">
+                <th style="padding: 6px 8px;">ID</th>
+                <th style="padding: 6px 8px;">Dependency</th>
+                <th style="padding: 6px 8px;">Title</th>
+                <th style="padding: 6px 8px;">Workspace File</th>
+                <th style="padding: 6px 8px;">Related Dep</th>
+                <th style="padding: 6px 8px; text-align: right;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="parked-tbody">
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <h2>Human-in-the-Loop Review Queue</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Title</th>
+            <th>Target</th>
+            <th>Protocol</th>
+            <th>Status</th>
+            <th>Created</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="drafts-table">
+          <tr><td colspan="7" style="text-align:center; color: var(--muted);">Loading staged drafts...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Recent Audit Trail</h2>
+    <div class="card" id="audit-container">
+      <table>
+        <thead>
+          <tr>
+            <th>Timestamp</th>
+            <th>Action</th>
+            <th>Draft ID</th>
+            <th>Target</th>
+            <th>Protocol</th>
+            <th>Details</th>
+          </tr>
+        </thead>
+        <tbody id="audit-table">
+          <tr><td colspan="6" style="text-align:center; color: var(--muted);">Loading audit log...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div style="display: flex; justify-content: space-between; align-items: center;">
+      <h2>Connected Tech Stack &amp; Downstream Radar</h2>
+      <button class="btn btn-inspect" onclick="fetchStack(true)">Scan Upstream Bugs</button>
+    </div>
+    <div class="card" id="stack-container">
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Version</th>
+            <th>Ecosystem</th>
+            <th>Manifest</th>
+            <th>Protocol</th>
+            <th>Upstream Tracker URL</th>
+            <th>Downstream Radar / Open Issues</th>
+          </tr>
+        </thead>
+        <tbody id="stack-table">
+          <tr><td colspan="7" style="text-align:center; color: var(--muted);">Click 'Scan Upstream Bugs' to scan workspace dependencies and check upstream bug trackers.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  <!-- Add Patch Modal -->
+  <div id="add-patch-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.7); align-items: center; justify-content: center; z-index: 1000;" onclick="closeAddPatchModal(event)">
+    <div style="background: var(--card); border: 1px solid var(--border); border-radius: 8px; max-width: 600px; width: 90%; max-height: 85vh; overflow-y: auto; padding: 24px;" onclick="event.stopPropagation()">
+      <h3 style="margin-top:0; color:var(--heading);">Track Dependency Patch (Temporary Fork)</h3>
+      <p style="margin: 0 0 12px 0; color: var(--muted); font-size: 0.85rem;">
+        Track a temporary local fork, branch, or patch so your team never forgets to revert it when upstream releases a fix.
+      </p>
+      <div id="add-patch-error" style="display:none; color:var(--danger); margin-bottom:12px; font-size:0.85rem;"></div>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div>
+          <label style="font-size:0.8rem; color:var(--muted);">Dependency Name *</label>
+          <input type="text" id="patch-dep" placeholder="e.g. sharp or github.com/gin-gonic/gin" style="width:100%; box-sizing:border-box; background:var(--input-bg); border:1px solid var(--border); color:var(--text); padding:8px; border-radius:4px;" />
+        </div>
+        <div>
+          <label style="font-size:0.8rem; color:var(--muted);">Patch Target (Fork URL / Branch / File) *</label>
+          <input type="text" id="patch-target" placeholder="e.g. github.com/myorg/sharp@fix-segfault or patches/sharp+0.33.patch" style="width:100%; box-sizing:border-box; background:var(--input-bg); border:1px solid var(--border); color:var(--text); padding:8px; border-radius:4px;" />
+        </div>
+        <div>
+          <label style="font-size:0.8rem; color:var(--muted);">Ecosystem (optional, e.g. go, npm, cargo, python, custom)</label>
+          <input type="text" id="patch-eco" placeholder="e.g. npm" style="width:100%; box-sizing:border-box; background:var(--input-bg); border:1px solid var(--border); color:var(--text); padding:8px; border-radius:4px;" />
+        </div>
+        <div>
+          <label style="font-size:0.8rem; color:var(--muted);">Manifest File (optional)</label>
+          <input type="text" id="patch-manifest" placeholder="e.g. package.json, go.mod, Cargo.toml" style="width:100%; box-sizing:border-box; background:var(--input-bg); border:1px solid var(--border); color:var(--text); padding:8px; border-radius:4px;" />
+        </div>
+        <div>
+          <label style="font-size:0.8rem; color:var(--muted);">Upstream Issue URL (optional)</label>
+          <input type="text" id="patch-upstream" placeholder="e.g. https://github.com/lovell/sharp/issues/1234" style="width:100%; box-sizing:border-box; background:var(--input-bg); border:1px solid var(--border); color:var(--text); padding:8px; border-radius:4px;" />
+        </div>
+        <div>
+          <label style="font-size:0.8rem; color:var(--muted);">Reason *</label>
+          <textarea id="patch-reason" rows="2" placeholder="Explain why the dependency was temporarily patched..." style="width:100%; box-sizing:border-box; background:var(--input-bg); border:1px solid var(--border); color:var(--text); padding:8px; border-radius:4px; font-family:inherit;"></textarea>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+          <button class="btn btn-discard" onclick="closeAddPatchModal()">Cancel</button>
+          <button class="btn btn-approve" id="btn-save-patch" onclick="submitAddPatch()">Track in Ledger</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  </main>
+  </div>
+
+  <div id="tab-bug-graph" style="display:none;">
+    <main style="max-width:1440px;">
+      <div class="bg-toolbar">
+        <div class="bg-toolbar-group">
+          <input id="bug-filter-q" class="bg-input" type="text" placeholder="Filter package, title, tag..." style="width:220px;">
+          <select id="bug-filter-origin" class="bg-input">
+            <option value="">All origins</option>
+            <option value="upstream">upstream</option>
+            <option value="company_patch">company_patch</option>
+            <option value="internal">internal</option>
+          </select>
+          <select id="bug-filter-status" class="bg-input">
+            <option value="">All statuses</option>
+            <option value="open">open</option>
+            <option value="patched">patched</option>
+            <option value="closed">closed</option>
+            <option value="unknown">unknown</option>
+          </select>
+          <span id="bug-graph-status" style="font-size:0.8rem;color:var(--muted);"></span>
+        </div>
+        <div class="bg-toolbar-group">
+          <button id="btn-bug-clear-root" class="btn btn-discard" style="display:none;" onclick="loadBugGraph('')">Show Full Graph</button>
+          <button class="btn btn-approve" onclick="openAddBugModal()">+ Add Bug</button>
+          <button class="btn btn-inspect" onclick="syncBugsFromPatches()">Sync Patches</button>
+          <button class="btn btn-inspect" onclick="checkTrackedBugsUpstream()">Check Upstream</button>
+          <button class="btn btn-inspect" onclick="fitBugGraph()">Fit</button>
+          <button class="btn btn-inspect" onclick="exportGraphFormat('svg')">SVG</button>
+          <button class="btn btn-inspect" onclick="exportGraphFormat('mermaid')">Mermaid</button>
+          <button class="btn btn-inspect" onclick="loadBugGraph()">Refresh</button>
+        </div>
+      </div>
+
+      <div class="bg-workspace">
+        <div class="bg-canvas-wrap">
+          <svg id="bug-graph-svg" viewBox="0 0 800 360"></svg>
+          <div id="bug-graph-empty" class="bg-empty" style="display:none;">
+            <div>No tracked bugs yet.</div>
+            <div style="font-size:0.8rem;">Add a bug, sync patches.json, or run bugrouter draft to populate bugs.json.</div>
+          </div>
+        </div>
+        <aside id="bug-inspector" class="bg-inspector" style="display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:0.85rem;color:var(--muted);">Bug Inspector</strong>
+            <button class="btn btn-discard" style="padding:2px 8px;font-size:0.75rem;margin:0;" onclick="closeInspector()">Close</button>
+          </div>
+          <div id="bug-inspector-body"></div>
+        </aside>
+      </div>
+
+      <div class="bg-legend">
+        <span><span class="bg-dot" style="background:#58a6ff;"></span>upstream</span>
+        <span><span class="bg-dot" style="background:#f59e0b;"></span>company_patch</span>
+        <span><span class="bg-dot" style="background:#bc8cff;"></span>internal</span>
+        <span><span class="bg-dot" style="background:#f85149;"></span>open / blocks / caused_by</span>
+        <span><span class="bg-dot" style="background:#d29922;"></span>patched</span>
+        <span><span class="bg-dot" style="background:#3fb950;"></span>closed / unblocked</span>
+        <span>Scroll to zoom · Drag canvas to pan · Click node to inspect</span>
+      </div>
+    </main>
+  </div>
+
+  <div id="add-bug-modal" class="bg-modal">
+    <div class="bg-modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <h2 style="margin:0;color:var(--heading);font-size:1.1rem;">Track Bug in Database</h2>
+        <button class="btn btn-discard" onclick="closeAddBugModal()">Close</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <input id="bug-in-pkg" class="bg-input" type="text" placeholder="Package or repo (e.g. openssl, billing-svc)">
+        <input id="bug-in-title" class="bg-input" type="text" placeholder="Short bug title">
+        <div style="display:flex;gap:8px;">
+          <select id="bug-in-origin" class="bg-input" style="flex:1;">
+            <option value="upstream">upstream</option>
+            <option value="company_patch">company_patch</option>
+            <option value="internal">internal</option>
+          </select>
+          <select id="bug-in-status" class="bg-input" style="flex:1;">
+            <option value="open">open</option>
+            <option value="patched">patched</option>
+            <option value="closed">closed</option>
+            <option value="unknown">unknown</option>
+          </select>
+        </div>
+        <input id="bug-in-url" class="bg-input" type="text" placeholder="Upstream issue URL (optional)">
+        <input id="bug-in-tags" class="bg-input" type="text" placeholder="Tags comma-separated (optional)">
+        <textarea id="bug-in-summary" class="bg-input" rows="3" placeholder="Summary / notes (optional)"></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button class="btn btn-discard" onclick="closeAddBugModal()">Cancel</button>
+        <button class="btn btn-approve" onclick="submitNewBug()">Save Bug</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal" onclick="closeModal(event)">
+    <div id="modal-box" onclick="event.stopPropagation()">
+      <h3 id="modal-title">Draft Inspection</h3>
+      <div id="modal-content"></div>
+      <div style="text-align: right; margin-top: 16px;">
+        <button class="btn btn-discard" onclick="closeModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="composer-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.7); align-items: center; justify-content: center; z-index: 1000;" onclick="closeComposerModal(event)">
+    <div style="background: var(--card); border: 1px solid var(--border); border-radius: 8px; max-width: 700px; width: 90%; max-height: 85vh; overflow-y: auto; padding: 24px;" onclick="event.stopPropagation()">
+      <h3 style="margin-top:0; color:var(--heading);">New Guided Bug Report</h3>
+      <div id="composer-error" style="display:none; color:var(--danger); margin-bottom:12px; font-size:0.85rem;"></div>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <input type="hidden" id="comp-parked-id">
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Target Query (e.g. org/repo, command, URL) *</label>
+          <input type="text" id="comp-query" placeholder="github.com/myorg/myapp" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+        </div>
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Bug Title *</label>
+          <input type="text" id="comp-title" placeholder="Panic during connection initialization" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+        </div>
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Summary *</label>
+          <textarea id="comp-summary" rows="3" placeholder="Explain the context and failure..." style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem; font-family:inherit;"></textarea>
+        </div>
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Steps to Reproduce *</label>
+          <textarea id="comp-steps" rows="3" placeholder="1. Step one&#10;2. Step two" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem; font-family:inherit;"></textarea>
+        </div>
+        <div style="display:flex; gap:12px;">
+          <div style="flex:1;">
+            <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Expected Behavior</label>
+            <input type="text" id="comp-expected" placeholder="Returns clean error" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+          </div>
+          <div style="flex:1;">
+            <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Actual Behavior</label>
+            <input type="text" id="comp-actual" placeholder="Panics with SIGSEGV" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+          </div>
+        </div>
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Logs / Stack Trace</label>
+          <textarea id="comp-logs" rows="3" placeholder="Paste error logs here..." style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem; font-family:inherit;"></textarea>
+        </div>
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Related Dependency (optional cross-dependency duplicate search)</label>
+          <input type="text" id="comp-related-dep" placeholder="github.com/upstream/lib or sharp" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <input type="checkbox" id="comp-telemetry" checked>
+          <label for="comp-telemetry" style="font-size:0.85rem; color:var(--text);">Attach Hardware &amp; OS Telemetry</label>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <input type="checkbox" id="comp-strict">
+          <label for="comp-strict" style="font-size:0.85rem; color:var(--text);">Strict Quality Check (fail on AI slop / low signal)</label>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:20px;">
+        <button class="btn btn-discard" onclick="closeComposerModal()">Cancel</button>
+        <button class="btn btn-approve" id="btn-submit-draft" onclick="submitGuidedDraft()">Stage Draft</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="service-detail-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.7); align-items: center; justify-content: center; z-index: 1000;" onclick="closeServiceDetailModal(event)">
+    <div style="background: var(--card); border: 1px solid var(--border); border-radius: 8px; max-width: 600px; width: 90%; max-height: 85vh; overflow-y: auto; padding: 24px;" onclick="event.stopPropagation()">
+      <h3 id="service-detail-title" style="margin-top:0; color:var(--heading);">Service Details</h3>
+      <div id="service-detail-content"></div>
+      <div style="text-align: right; margin-top: 16px;">
+        <button class="btn btn-discard" onclick="closeServiceDetailModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="add-service-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.7); align-items: center; justify-content: center; z-index: 1000;" onclick="closeAddServiceModal(event)">
+    <div style="background: var(--card); border: 1px solid var(--border); border-radius: 8px; max-width: 600px; width: 90%; max-height: 85vh; overflow-y: auto; padding: 24px;" onclick="event.stopPropagation()">
+      <h3 style="margin-top:0; color:var(--heading);">Connect Custom Dependency / Service</h3>
+      <div id="add-service-error" style="display:none; color:var(--danger); margin-bottom:12px; font-size:0.85rem;"></div>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Service or Dependency Name *</label>
+          <input type="text" id="svc-name" placeholder="e.g. sharp, billing-api, ffmpeg" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+        </div>
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Repository URL</label>
+          <input type="text" id="svc-repo" placeholder="https://github.com/myorg/myservice" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+        </div>
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Tracker / Issues URL (optional if inferrable)</label>
+          <input type="text" id="svc-tracker" placeholder="https://github.com/myorg/myservice/issues" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+        </div>
+        <div>
+          <label style="display:block; font-size:0.8rem; color:var(--muted); margin-bottom:4px;">Protocol</label>
+          <select id="svc-protocol" style="width:100%; box-sizing:border-box; padding:8px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+            <option value="">Auto-detect from URL</option>
+            <option value="github">GitHub</option>
+            <option value="gitlab">GitLab</option>
+            <option value="jira">Jira</option>
+            <option value="linear">Linear</option>
+            <option value="gitea">Gitea / Forgejo</option>
+            <option value="bugzilla">Bugzilla</option>
+            <option value="custom">Custom Tracker</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:20px;">
+        <button class="btn btn-discard" onclick="closeAddServiceModal()">Cancel</button>
+        <button class="btn btn-approve" id="btn-add-service" onclick="submitCustomService()">Connect Service</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/assets/app.js"></script>
+  <script src="/assets/graph.js"></script>
+</body>
+</html>
